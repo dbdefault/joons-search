@@ -4,12 +4,12 @@ JOONS 3.0 transparent pass-through MCP module (`edition = "2024"`, MIT, zero ext
 
 ## Design Principles
 
-- **Zero custom judgment**: No ranking, filtering, deduplication, merging, query rewriting, summarization, retries, or automatic failover.
+- **Zero custom judgment in code**: No ranking, filtering, deduplication, merging, query rewriting, summarization, retries, or automatic failover. Routing judgment belongs to the AI, guided by the `search.guide` manual (docs/routing.md): check measured exits with joons-check, choose china/global engine, judge the result, re-route on failure.
 - **One tool per upstream program**: AI clients choose the exact upstream tool and region explicitly.
 - **No silent degradation**: HTTP status codes, raw JSON bodies (including SearXNG `unresponsive_engines`), CLI exit codes, `stdout`, and `stderr` are returned verbatim.
 - **Internal network only**: All self-hosted services bind to `127.0.0.1` or private internal Docker/Tailscale networks.
 
-## Tools (16)
+## Tools (17)
 
 | Tool | Upstream Program | Phase | Default Endpoint / Binary Env |
 | --- | --- | --- | --- |
@@ -56,3 +56,5 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 ## Deployment
 
 See `deploy/docker-compose.phase1.yml`, `deploy/docker-compose.phase2.yml`, `deploy/searxng-cn/settings.yml`, and `deploy/searxng-global/settings.yml`. All ports are bound strictly to `127.0.0.1`.
+
+Access-gate pages (WeChat environment-check, captcha, login walls) returned with HTTP 200 are labeled `ok:false`, `access_restricted:true`, `error_code:"ACCESS_RESTRICTED"` with the raw body preserved; the AI re-routes per `search.guide`. Code never bypasses the gate.
