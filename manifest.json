@@ -1,0 +1,28 @@
+{
+  "name": "joons-search",
+  "version": "0.1.0",
+  "product": "JOONS 3.0",
+  "transport": "stdio",
+  "profile": "read-only-search-passthrough",
+  "license": "MIT",
+  "description": "Transparent pass-through MCP module wrapping upstream open-source search, fetch, feed, watch, archive, and download tools without custom ranking, filtering, merging, or auto-failover.",
+  "tool_count": 16,
+  "tools": [
+    "search.searxng_cn",
+    "search.searxng_global",
+    "search.openserp",
+    "search.one_search",
+    "fetch.trafilatura",
+    "fetch.firecrawl",
+    "fetch.jina",
+    "fetch.crawl4ai",
+    "fetch.scrapling",
+    "feed.rsshub",
+    "cn.wechat",
+    "watch.changedetection",
+    "archive.archivebox",
+    "media.ytdlp",
+    "download.aria2",
+    "download.gallery_dl"
+  ]
+}

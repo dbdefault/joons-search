@@ -1,0 +1,834 @@
+//! All 16 transparent pass-through tool definitions and dispatchers.
+//! Strict rule: NO ranking, NO filtering, NO merging, NO auto-failover, NO auto-region selection.
+
+use std::env;
+use std::process::Command;
+use std::time::Instant;
+
+use crate::http;
+use crate::json::{self, Json, obj};
+
+pub fn list_tools() -> Json {
+    Json::Array(vec![
+        tool_def(
+            "search.searxng_cn",
+            "Purpose: Query the Shanghai SearXNG instance (China IP) for raw JSON search results (Baidu, Sogou, Quark/Shenma, 360search). Use when searching Chinese domestic web sources. Difference from global: routes solely to China IP; never auto-switches to global.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        (
+                            "query",
+                            str_prop("Raw search query string passed verbatim to SearXNG."),
+                        ),
+                        (
+                            "language",
+                            str_prop("Optional language code (e.g. zh-CN, ko, en)."),
+                        ),
+                        (
+                            "categories",
+                            str_prop(
+                                "Optional comma-separated categories (e.g. general, news, images, it).",
+                            ),
+                        ),
+                        (
+                            "engines",
+                            str_prop("Optional comma-separated engines (e.g. baidu,sogou,quark)."),
+                        ),
+                        (
+                            "time_range",
+                            str_prop("Optional time_range: day, month, or year."),
+                        ),
+                        ("pageno", int_prop("Optional page number (default 1).")),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("query".into())])),
+            ]),
+        ),
+        tool_def(
+            "search.searxng_global",
+            "Purpose: Query a global-IP SearXNG instance (Seattle or Frankfurt) for raw JSON search results (Google, Bing, DuckDuckGo). Use when searching international web sources. Difference from cn: routes solely to the chosen overseas region; never auto-switches to cn or between regions.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        (
+                            "query",
+                            str_prop("Raw search query string passed verbatim to SearXNG."),
+                        ),
+                        (
+                            "region",
+                            str_prop(
+                                "Explicit instance selector: 'seattle' or 'frankfurt' (default 'seattle').",
+                            ),
+                        ),
+                        (
+                            "language",
+                            str_prop("Optional language code (e.g. en, ko, zh)."),
+                        ),
+                        (
+                            "categories",
+                            str_prop(
+                                "Optional comma-separated categories (e.g. general, news, images, it).",
+                            ),
+                        ),
+                        (
+                            "engines",
+                            str_prop(
+                                "Optional comma-separated engines (e.g. google,bing,duckduckgo).",
+                            ),
+                        ),
+                        (
+                            "time_range",
+                            str_prop("Optional time_range: day, month, or year."),
+                        ),
+                        ("pageno", int_prop("Optional page number (default 1).")),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("query".into())])),
+            ]),
+        ),
+        tool_def(
+            "search.openserp",
+            "Purpose: Query self-hosted karust/openserp browser-backed SERP API (Google, Bing, Yandex, Baidu, DuckDuckGo, Ecosia). Use when SearXNG engines are blocked or raw browser SERP ranks are needed. Separate from SearXNG; no merging.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        (
+                            "engine",
+                            str_prop(
+                                "Explicit engine name: google, bing, yandex, baidu, duckduckgo, ecosia, or mega.",
+                            ),
+                        ),
+                        ("text", str_prop("Search query string passed verbatim.")),
+                        (
+                            "lang",
+                            str_prop("Optional language code (e.g. EN, KO, ZH)."),
+                        ),
+                        (
+                            "region",
+                            str_prop("Optional region hint (e.g. US, DE, CN)."),
+                        ),
+                        ("limit", int_prop("Optional result limit (1-100).")),
+                        (
+                            "extract",
+                            int_prop("Optional extract count (0-5) for page Markdown."),
+                        ),
+                    ]),
+                ),
+                (
+                    "required",
+                    Json::Array(vec![
+                        Json::String("engine".into()),
+                        Json::String("text".into()),
+                    ]),
+                ),
+            ]),
+        ),
+        tool_def(
+            "search.one_search",
+            "Purpose: Invoke yokingma/one-search-mcp local Chromium search (Bing, Google, Baidu, Sogou) without API keys. Use when browser-rendered local search results are needed. Separate from SearXNG and openserp.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        ("args", Json::Array(vec![])),
+                        (
+                            "query",
+                            str_prop(
+                                "Search query string passed directly to the configured command.",
+                            ),
+                        ),
+                        (
+                            "engine",
+                            str_prop("Optional engine hint (bing, google, baidu, sogou)."),
+                        ),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("query".into())])),
+            ]),
+        ),
+        tool_def(
+            "fetch.trafilatura",
+            "Purpose: Extract clean main-body Markdown from a URL using upstream Trafilatura CLI (Apache-2.0). Use as the fast default extractor for static HTML articles and docs. No JS rendering.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        ("url", str_prop("Target URL to fetch and extract.")),
+                        (
+                            "output_format",
+                            str_prop("Optional format: markdown (default), json, txt, csv, xml."),
+                        ),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("url".into())])),
+            ]),
+        ),
+        tool_def(
+            "fetch.firecrawl",
+            "Purpose: Scrape or crawl a JS-heavy page via internal self-hosted Firecrawl API (AGPL-3.0). Use when static extractors miss dynamically rendered content. Returns raw upstream JSON verbatim.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        ("url", str_prop("Target URL to scrape or crawl.")),
+                        (
+                            "mode",
+                            str_prop("Endpoint mode: 'scrape' (default) or 'crawl'."),
+                        ),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("url".into())])),
+            ]),
+        ),
+        tool_def(
+            "fetch.jina",
+            "Purpose: Convert a URL to LLM-friendly Markdown via self-hosted jina-ai/reader:oss Docker service (port 8081). Use when fetching JS-rendered or CJK pages needing bundled Chromium and CJK fonts. Difference: lighter single-container alternative to Firecrawl/Crawl4AI and supports JS unlike Trafilatura.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        ("url", str_prop("Target URL to convert to Markdown.")),
+                        (
+                            "accept",
+                            str_prop(
+                                "Optional Accept header: text/plain (default) or application/json.",
+                            ),
+                        ),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("url".into())])),
+            ]),
+        ),
+        tool_def(
+            "fetch.crawl4ai",
+            "Purpose: Crawl dynamic or session-based pages via self-hosted Crawl4AI API (Apache-2.0). Use when persistent browser profiles, JS hooks, or raw Crawl4AI Markdown output are needed.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        ("url", str_prop("Target URL to crawl.")),
+                        (
+                            "endpoint",
+                            str_prop("Optional API path (default '/crawl')."),
+                        ),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("url".into())])),
+            ]),
+        ),
+        tool_def(
+            "fetch.scrapling",
+            "Purpose: Fetch and parse pages protected by basic bot checks via upstream Scrapling CLI (BSD-3-Clause). Use only when standard fetchers are blocked. Returns raw stdout/stderr verbatim.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        ("url", str_prop("Target URL to fetch via Scrapling.")),
+                        (
+                            "mode",
+                            str_prop(
+                                "Optional fetch mode: get (default), stealthy-fetch, or dynamic-fetch.",
+                            ),
+                        ),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("url".into())])),
+            ]),
+        ),
+        tool_def(
+            "feed.rsshub",
+            "Purpose: Fetch raw RSS/Atom/JSON feed XML from internal self-hosted RSSHub (AGPL-3.0). Use when polling Chinese and global platform updates (Bilibili, Zhihu, Weibo, GitHub). Difference: retrieves structured feeds rather than web search results or single-page HTML.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        (
+                            "route",
+                            str_prop(
+                                "RSSHub route path starting with '/', e.g. '/bilibili/user/video/...' or '/github/trending/daily/rust'.",
+                            ),
+                        ),
+                        (
+                            "format",
+                            str_prop(
+                                "Optional query format (e.g. 'json' or omit for default RSS/XML).",
+                            ),
+                        ),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("route".into())])),
+            ]),
+        ),
+        tool_def(
+            "cn.wechat",
+            "Purpose: Fetch WeChat Official Account articles/feeds via self-hosted tmwgsicp/wechat-download-api (AGPL-3.0). Use on the China node when standard web search cannot reach WeChat content.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        (
+                            "path",
+                            str_prop(
+                                "API path starting with '/' (passed verbatim to WECHAT_API_URL).",
+                            ),
+                        ),
+                        (
+                            "method",
+                            str_prop("Optional HTTP method: GET (default) or POST."),
+                        ),
+                        ("body", str_prop("Optional raw JSON request body for POST.")),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("path".into())])),
+            ]),
+        ),
+        tool_def(
+            "watch.changedetection",
+            "Purpose: Call internal self-hosted changedetection.io REST API (port 5000) to list, inspect, or register page-change watches. Use for ongoing URL monitoring rather than one-off searches.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        (
+                            "path",
+                            str_prop("API path starting with '/', e.g. '/api/v1/watch'."),
+                        ),
+                        (
+                            "method",
+                            str_prop("Optional HTTP method: GET (default) or POST."),
+                        ),
+                        ("body", str_prop("Optional raw JSON payload for POST.")),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("path".into())])),
+            ]),
+        ),
+        tool_def(
+            "archive.archivebox",
+            "Purpose: Snapshot and archive URLs via self-hosted ArchiveBox CLI (default server port 5797). Use when permanent local webpage preservation is requested.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        (
+                            "action",
+                            str_prop("CLI action: 'add' (default), 'list', or 'status'."),
+                        ),
+                        ("url", str_prop("Target URL when action is 'add'.")),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("action".into())])),
+            ]),
+        ),
+        tool_def(
+            "media.ytdlp",
+            "Purpose: Retrieve video metadata, formats, or subtitle info via upstream yt-dlp CLI. Use for YouTube/Bilibili/video pages instead of HTML scraping.",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        ("url", str_prop("Target video or playlist URL.")),
+                        (
+                            "mode",
+                            str_prop(
+                                "Mode: 'info' (default, --dump-single-json --skip-download) or 'subs' (--list-subs --skip-download).",
+                            ),
+                        ),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("url".into())])),
+            ]),
+        ),
+        tool_def(
+            "download.aria2",
+            "Purpose: Forward raw JSON-RPC requests to internal aria2 daemon (default port 6800). Use when managing large file downloads or checking download queues. Difference: handles direct file transfers rather than web scraping, media metadata (yt-dlp), or image galleries (gallery-dl).",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        (
+                            "method",
+                            str_prop(
+                                "aria2 JSON-RPC method, e.g. 'aria2.addUri', 'aria2.getGlobalStat', 'aria2.tellActive'.",
+                            ),
+                        ),
+                        (
+                            "params_json",
+                            str_prop(
+                                "Optional raw JSON array string for RPC params (default '[]').",
+                            ),
+                        ),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("method".into())])),
+            ]),
+        ),
+        tool_def(
+            "download.gallery_dl",
+            "Purpose: Run upstream gallery-dl CLI to inspect metadata JSON or download image galleries. Use when extracting collections from image-hosting sites. Difference: targets image galleries rather than video streams/subtitles (yt-dlp) or generic file downloads (aria2).",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        ("url", str_prop("Target gallery URL.")),
+                        (
+                            "mode",
+                            str_prop("Mode: 'dump_json' (default, --dump-json) or 'download'."),
+                        ),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("url".into())])),
+            ]),
+        ),
+    ])
+}
+
+pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
+    if env::var("JOONS_CONTRACT_PROBE").as_deref() == Ok("1") {
+        return Ok(obj([
+            ("ok", Json::Bool(true)),
+            ("probe", Json::Bool(true)),
+            ("tool", Json::String(name.into())),
+            (
+                "note",
+                Json::String("isolated contract probe; no live program executed".into()),
+            ),
+        ]));
+    }
+    let timeout = env::var("JOONS_SEARCH_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(30);
+
+    match name {
+        "search.searxng_cn" => {
+            let base =
+                env::var("SEARXNG_CN_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into());
+            call_searxng(&base, "searxng_cn", args, timeout)
+        }
+        "search.searxng_global" => {
+            let region = args
+                .get("region")
+                .and_then(Json::as_str)
+                .unwrap_or("seattle");
+            let base = match region {
+                "seattle" => env::var("SEARXNG_GLOBAL_SEATTLE_URL")
+                    .or_else(|_| env::var("SEARXNG_GLOBAL_URL"))
+                    .unwrap_or_else(|_| "http://127.0.0.1:8081".into()),
+                "frankfurt" => env::var("SEARXNG_GLOBAL_FRANKFURT_URL")
+                    .unwrap_or_else(|_| "http://127.0.0.1:8082".into()),
+                other => {
+                    return Err(format!(
+                        "unsupported region '{other}': must be 'seattle' or 'frankfurt' (no auto-fallback)"
+                    ));
+                }
+            };
+            call_searxng(&base, &format!("searxng_global:{region}"), args, timeout)
+        }
+        "search.openserp" => {
+            let base = env::var("OPENSERP_URL").unwrap_or_else(|_| "http://127.0.0.1:7000".into());
+            let engine = req_str(args, "engine")?;
+            let text = req_str(args, "text")?;
+            let mut qs = format!("text={}", json::url_encode(text));
+            append_opt_param(&mut qs, "lang", args.get("lang"));
+            append_opt_param(&mut qs, "region", args.get("region"));
+            append_opt_raw(&mut qs, "limit", args.get("limit"));
+            append_opt_raw(&mut qs, "extract", args.get("extract"));
+            let url = format!(
+                "{}/{}/search?{}",
+                base.trim_end_matches('/'),
+                json::url_encode(engine),
+                qs
+            );
+            http_result("openserp", &url, "GET", &[], None, timeout)
+        }
+        "search.one_search" => {
+            let bin = env::var("ONE_SEARCH_BIN").unwrap_or_else(|_| "one-search-mcp".into());
+            let query = req_str(args, "query")?;
+            let mut cmd_args = vec![query.to_string()];
+            if let Some(engine) = args.get("engine").and_then(Json::as_str) {
+                cmd_args.push("--engine".to_string());
+                cmd_args.push(engine.to_string());
+            }
+            cli_result("one-search-mcp", &bin, &cmd_args)
+        }
+        "fetch.trafilatura" => {
+            let bin = env::var("TRAFILATURA_BIN").unwrap_or_else(|_| "trafilatura".into());
+            let url = req_str(args, "url")?;
+            let fmt = args
+                .get("output_format")
+                .and_then(Json::as_str)
+                .unwrap_or("markdown");
+            let cmd_args = vec![
+                "-u".to_string(),
+                url.to_string(),
+                "--output-format".to_string(),
+                fmt.to_string(),
+            ];
+            cli_result("trafilatura", &bin, &cmd_args)
+        }
+        "fetch.firecrawl" => {
+            let base = env::var("FIRECRAWL_URL").unwrap_or_else(|_| "http://127.0.0.1:3002".into());
+            let target_url = req_str(args, "url")?;
+            let mode = args.get("mode").and_then(Json::as_str).unwrap_or("scrape");
+            let endpoint = match mode {
+                "scrape" => "/v1/scrape",
+                "crawl" => "/v1/crawl",
+                other => {
+                    return Err(format!(
+                        "unsupported mode '{other}': use 'scrape' or 'crawl'"
+                    ));
+                }
+            };
+            let url = format!("{}{endpoint}", base.trim_end_matches('/'));
+            let payload = obj([("url", Json::String(target_url.into()))]).to_json_string();
+            http_result(
+                "firecrawl",
+                &url,
+                "POST",
+                &[("Content-Type", "application/json")],
+                Some(&payload),
+                timeout,
+            )
+        }
+        "fetch.jina" => {
+            let base =
+                env::var("JINA_READER_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".into());
+            let target_url = req_str(args, "url")?;
+            let accept = args
+                .get("accept")
+                .and_then(Json::as_str)
+                .unwrap_or("text/plain");
+            let url = format!("{}/{target_url}", base.trim_end_matches('/'));
+            http_result(
+                "jina-reader-oss",
+                &url,
+                "GET",
+                &[("Accept", accept)],
+                None,
+                timeout,
+            )
+        }
+        "fetch.crawl4ai" => {
+            let base = env::var("CRAWL4AI_URL").unwrap_or_else(|_| "http://127.0.0.1:11235".into());
+            let target_url = req_str(args, "url")?;
+            let endpoint = args
+                .get("endpoint")
+                .and_then(Json::as_str)
+                .unwrap_or("/crawl");
+            let url = format!("{}{endpoint}", base.trim_end_matches('/'));
+            let payload = obj([("urls", Json::Array(vec![Json::String(target_url.into())]))])
+                .to_json_string();
+            http_result(
+                "crawl4ai",
+                &url,
+                "POST",
+                &[("Content-Type", "application/json")],
+                Some(&payload),
+                timeout,
+            )
+        }
+        "fetch.scrapling" => {
+            let bin = env::var("SCRAPLING_BIN").unwrap_or_else(|_| "scrapling".into());
+            let url = req_str(args, "url")?;
+            let mode = args.get("mode").and_then(Json::as_str).unwrap_or("get");
+            let cmd_args = vec![
+                "extract".to_string(),
+                mode.to_string(),
+                url.to_string(),
+                "-".to_string(),
+            ];
+            cli_result("scrapling", &bin, &cmd_args)
+        }
+        "feed.rsshub" => {
+            let base = env::var("RSSHUB_URL").unwrap_or_else(|_| "http://127.0.0.1:1200".into());
+            let route = req_str(args, "route")?;
+            if !route.starts_with('/') {
+                return Err("route must start with '/'".into());
+            }
+            let mut url = format!("{}{route}", base.trim_end_matches('/'));
+            if let Some(fmt) = args.get("format").and_then(Json::as_str) {
+                let sep = if url.contains('?') { '&' } else { '?' };
+                url.push(sep);
+                url.push_str(&format!("format={}", json::url_encode(fmt)));
+            }
+            http_result("rsshub", &url, "GET", &[], None, timeout)
+        }
+        "cn.wechat" => {
+            let base =
+                env::var("WECHAT_API_URL").unwrap_or_else(|_| "http://127.0.0.1:8090".into());
+            let path = req_str(args, "path")?;
+            let method = args.get("method").and_then(Json::as_str).unwrap_or("GET");
+            let body = args.get("body").and_then(Json::as_str);
+            let url = format!("{}{path}", base.trim_end_matches('/'));
+            let headers = if body.is_some() {
+                vec![("Content-Type", "application/json")]
+            } else {
+                vec![]
+            };
+            http_result("wechat-download-api", &url, method, &headers, body, timeout)
+        }
+        "watch.changedetection" => {
+            let base =
+                env::var("CHANGEDETECTION_URL").unwrap_or_else(|_| "http://127.0.0.1:5000".into());
+            let path = req_str(args, "path")?;
+            let method = args.get("method").and_then(Json::as_str).unwrap_or("GET");
+            let body = args.get("body").and_then(Json::as_str);
+            let url = format!("{}{path}", base.trim_end_matches('/'));
+            let headers = if body.is_some() {
+                vec![("Content-Type", "application/json")]
+            } else {
+                vec![]
+            };
+            http_result("changedetection.io", &url, method, &headers, body, timeout)
+        }
+        "archive.archivebox" => {
+            let bin = env::var("ARCHIVEBOX_BIN").unwrap_or_else(|_| "archivebox".into());
+            let action = req_str(args, "action")?;
+            let cmd_args = match action {
+                "add" => {
+                    let url = req_str(args, "url")?;
+                    vec!["add".to_string(), url.to_string()]
+                }
+                "list" => vec!["list".to_string()],
+                "status" => vec!["status".to_string()],
+                other => {
+                    return Err(format!(
+                        "unsupported action '{other}': use add, list, or status"
+                    ));
+                }
+            };
+            cli_result("archivebox", &bin, &cmd_args)
+        }
+        "media.ytdlp" => {
+            let bin = env::var("YTDLP_BIN").unwrap_or_else(|_| "yt-dlp".into());
+            let url = req_str(args, "url")?;
+            let mode = args.get("mode").and_then(Json::as_str).unwrap_or("info");
+            let cmd_args = match mode {
+                "info" => vec![
+                    "--dump-single-json".to_string(),
+                    "--skip-download".to_string(),
+                    url.to_string(),
+                ],
+                "subs" => vec![
+                    "--list-subs".to_string(),
+                    "--skip-download".to_string(),
+                    url.to_string(),
+                ],
+                other => return Err(format!("unsupported mode '{other}': use 'info' or 'subs'")),
+            };
+            cli_result("yt-dlp", &bin, &cmd_args)
+        }
+        "download.aria2" => {
+            let base = env::var("ARIA2_RPC_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:6800/jsonrpc".into());
+            let method = req_str(args, "method")?;
+            let params_raw = args
+                .get("params_json")
+                .and_then(Json::as_str)
+                .unwrap_or("[]");
+            let params =
+                json::parse(params_raw).map_err(|e| format!("invalid params_json: {e}"))?;
+            let payload = obj([
+                ("jsonrpc", Json::String("2.0".into())),
+                ("id", Json::String("joons-search".into())),
+                ("method", Json::String(method.into())),
+                ("params", params),
+            ])
+            .to_json_string();
+            http_result(
+                "aria2",
+                &base,
+                "POST",
+                &[("Content-Type", "application/json")],
+                Some(&payload),
+                timeout,
+            )
+        }
+        "download.gallery_dl" => {
+            let bin = env::var("GALLERY_DL_BIN").unwrap_or_else(|_| "gallery-dl".into());
+            let url = req_str(args, "url")?;
+            let mode = args
+                .get("mode")
+                .and_then(Json::as_str)
+                .unwrap_or("dump_json");
+            let cmd_args = match mode {
+                "dump_json" => vec!["--dump-json".to_string(), url.to_string()],
+                "download" => vec![url.to_string()],
+                other => {
+                    return Err(format!(
+                        "unsupported mode '{other}': use 'dump_json' or 'download'"
+                    ));
+                }
+            };
+            cli_result("gallery-dl", &bin, &cmd_args)
+        }
+        other => Err(format!("unknown tool: {other}")),
+    }
+}
+
+fn call_searxng(base: &str, label: &str, args: &Json, timeout: u64) -> Result<Json, String> {
+    let query = req_str(args, "query")?;
+    let mut qs = format!("q={}&format=json", json::url_encode(query));
+    append_opt_param(&mut qs, "language", args.get("language"));
+    append_opt_param(&mut qs, "categories", args.get("categories"));
+    append_opt_param(&mut qs, "engines", args.get("engines"));
+    append_opt_param(&mut qs, "time_range", args.get("time_range"));
+    append_opt_raw(&mut qs, "pageno", args.get("pageno"));
+    let url = format!("{}/search?{qs}", base.trim_end_matches('/'));
+    http_result(
+        label,
+        &url,
+        "GET",
+        &[("Accept", "application/json")],
+        None,
+        timeout,
+    )
+}
+
+fn http_result(
+    upstream: &str,
+    url: &str,
+    method: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+    timeout: u64,
+) -> Result<Json, String> {
+    match http::request(method, url, headers, body, timeout) {
+        Ok(resp) => Ok(obj([
+            ("upstream", Json::String(upstream.into())),
+            ("endpoint", Json::String(url.into())),
+            ("http_status", Json::Number(resp.status.to_string())),
+            ("elapsed_ms", Json::Number(resp.elapsed_ms.to_string())),
+            ("ok", Json::Bool((200..300).contains(&resp.status))),
+            ("raw_body", Json::String(resp.body)),
+        ])),
+        Err(err) => Ok(obj([
+            ("upstream", Json::String(upstream.into())),
+            ("endpoint", Json::String(url.into())),
+            ("ok", Json::Bool(false)),
+            ("error", Json::String(err)),
+        ])),
+    }
+}
+
+fn cli_result(upstream: &str, bin: &str, args: &[String]) -> Result<Json, String> {
+    let start = Instant::now();
+    match Command::new(bin).args(args).output() {
+        Ok(output) => {
+            let elapsed_ms = start.elapsed().as_millis();
+            let exit_code = output
+                .status
+                .code()
+                .map(|c| Json::Number(c.to_string()))
+                .unwrap_or(Json::Null);
+            Ok(obj([
+                ("upstream", Json::String(upstream.into())),
+                ("binary", Json::String(bin.into())),
+                ("ok", Json::Bool(output.status.success())),
+                ("exit_code", exit_code),
+                ("elapsed_ms", Json::Number(elapsed_ms.to_string())),
+                (
+                    "stdout",
+                    Json::String(String::from_utf8_lossy(&output.stdout).into_owned()),
+                ),
+                (
+                    "stderr",
+                    Json::String(String::from_utf8_lossy(&output.stderr).into_owned()),
+                ),
+            ]))
+        }
+        Err(err) => Ok(obj([
+            ("upstream", Json::String(upstream.into())),
+            ("binary", Json::String(bin.into())),
+            ("ok", Json::Bool(false)),
+            ("error", Json::String(err.to_string())),
+        ])),
+    }
+}
+
+fn req_str<'a>(args: &'a Json, key: &str) -> Result<&'a str, String> {
+    args.get(key)
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("missing required non-empty string argument '{key}'"))
+}
+
+fn append_opt_param(qs: &mut String, key: &str, val: Option<&Json>) {
+    if let Some(s) = val.and_then(Json::as_str)
+        && !s.is_empty()
+    {
+        qs.push('&');
+        qs.push_str(key);
+        qs.push('=');
+        qs.push_str(&json::url_encode(s));
+    }
+}
+
+fn append_opt_raw(qs: &mut String, key: &str, val: Option<&Json>) {
+    if let Some(Json::Number(n)) = val {
+        qs.push('&');
+        qs.push_str(key);
+        qs.push('=');
+        qs.push_str(n);
+    }
+}
+
+fn tool_def(name: &str, description: &str, input_schema: Json) -> Json {
+    // Write/control tools keep approval; read tools are declared honestly.
+    let read_only = !matches!(
+        name,
+        "cn.wechat"
+            | "watch.changedetection"
+            | "archive.archivebox"
+            | "download.aria2"
+            | "download.gallery_dl"
+    );
+    obj([
+        ("name", Json::String(name.into())),
+        ("description", Json::String(description.into())),
+        ("inputSchema", input_schema),
+        (
+            "annotations",
+            obj([
+                ("readOnlyHint", Json::Bool(read_only)),
+                ("destructiveHint", Json::Bool(!read_only)),
+                ("idempotentHint", Json::Bool(read_only)),
+                ("openWorldHint", Json::Bool(true)),
+            ]),
+        ),
+    ])
+}
+
+fn str_prop(description: &str) -> Json {
+    obj([
+        ("type", Json::String("string".into())),
+        ("description", Json::String(description.into())),
+    ])
+}
+
+fn int_prop(description: &str) -> Json {
+    obj([
+        ("type", Json::String("integer".into())),
+        ("description", Json::String(description.into())),
+    ])
+}
