@@ -2,7 +2,7 @@
 
 1. Pure upstream pass-through only. Never add custom ranking, scoring, deduplication, merging, query rewriting, or summarization.
 2. Explicit tool and region selection only. Never auto-switch between China (`search.searxng_cn`) and Global (`search.searxng_global`), or between `seattle` and `frankfurt`.
-3. Never swallow errors. Return HTTP status, raw response body (including `unresponsive_engines`), CLI `exit_code`, `stdout`, `stderr`, and elapsed milliseconds verbatim.
+3. Never swallow errors. Return HTTP status, raw response body (including `unresponsive_engines`), CLI `exit_code`, `stdout`, `stderr`, and elapsed milliseconds verbatim. Thin status labeling only: unconfigured self-hosted upstreams return `NOT_CONFIGURED` (no guessed default ports, no public fallback), empty extraction returns `empty:true` with `ok:false`, and SearXNG engine failures are marked `partial` (zero results plus failed engines is `ok:false`, not a true empty result).
 4. Internal network binding only (`127.0.0.1` or private Tailscale/Docker bridge). No public exposure of unauthenticated upstream APIs.
 5. Zero external Rust crate dependencies where `std` suffices. Keep `Cargo.lock` committed.
 6. Mandatory checks before PR: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`.
