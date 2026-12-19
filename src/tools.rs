@@ -1,5 +1,8 @@
-//! All 16 transparent pass-through tool definitions and dispatchers.
-//! Strict rule: NO ranking, NO filtering, NO merging, NO auto-failover, NO auto-region selection.
+//! Transparent pass-through tool definitions and dispatchers, plus one
+//! read-only routing guide. Code does not auto-switch: the AI reads
+//! `search.guide`, checks exits with joons-check, chooses an engine,
+//! judges the result, and re-routes itself. No ranking, filtering,
+//! merging, or hidden retries in code.
 
 use std::env;
 use std::process::Command;
@@ -11,8 +14,16 @@ use crate::json::{self, Json, obj};
 pub fn list_tools() -> Json {
     Json::Array(vec![
         tool_def(
+            "search.guide",
+            "Read first before web search/fetch in a task: routing manual. Check exits with check.ip fleet (remember ~60s), route by measured china/global exit not physical location, china order searxng_cn -> openserp baidu -> global, global order searxng_global -> openserp, WeChat fetch order firecrawl -> jina -> crawl4ai -> trafilatura, re-route on 0 results/partial/access-restricted/empty, max 3 routes, report host/exit/engine/elapsed. Code never auto-switches; you judge and re-route.",
+            obj([
+                ("type", Json::String("object".into())),
+                ("properties", obj([])),
+            ]),
+        ),
+        tool_def(
             "search.searxng_cn",
-            "Purpose: Query the Shanghai SearXNG instance (China IP) for raw JSON search results (Baidu, Sogou, Quark/Shenma, 360search). Use when searching Chinese domestic web sources. Difference from global: routes solely to China IP; never auto-switches to global. If engines fail (unresponsive_engines) the reply carries partial:true and result_count; zero results with failed engines is ok:false, not a true empty result.",
+            "Purpose: Query the Shanghai SearXNG instance (China IP) for raw JSON search results (Baidu, Sogou, Quark/Shenma, 360search). Use when searching Chinese domestic web sources. Difference from global: routes solely to China IP; never auto-switches to global. If engines fail (unresponsive_engines) the reply carries partial:true and result_count; zero results with failed engines is ok:false, not a true empty result. Routing: read search.guide first; re-route yourself on failure.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -48,7 +59,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "search.searxng_global",
-            "Purpose: Query a global-IP SearXNG instance (Seattle or Frankfurt) for raw JSON search results (Google, Bing, DuckDuckGo). Use when searching international web sources. Difference from cn: routes solely to the chosen overseas region; never auto-switches to cn or between regions. If engines fail (unresponsive_engines) the reply carries partial:true and result_count; zero results with failed engines is ok:false, not a true empty result.",
+            "Purpose: Query a global-IP SearXNG instance (Seattle or Frankfurt) for raw JSON search results (Google, Bing, DuckDuckGo). Use when searching international web sources. Difference from cn: routes solely to the chosen overseas region; never auto-switches to cn or between regions. If engines fail (unresponsive_engines) the reply carries partial:true and result_count; zero results with failed engines is ok:false, not a true empty result. Routing: read search.guide first; re-route yourself on failure.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -155,7 +166,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "fetch.trafilatura",
-            "Purpose: Extract clean main-body Markdown from a URL using upstream Trafilatura CLI (Apache-2.0). Use as the fast default extractor for static HTML articles and docs. No JS rendering. Empty extraction returns ok:false with empty:true and error_code EMPTY_OUTPUT, never a silent ok:true.",
+            "Purpose: Extract clean main-body Markdown from a URL using upstream Trafilatura CLI (Apache-2.0). Use as the fast default extractor for static HTML articles and docs. No JS rendering. Empty extraction returns ok:false with empty:true and error_code EMPTY_OUTPUT, never a silent ok:true. Access pages (WeChat environment-check, captcha, login) return ACCESS_RESTRICTED. Routing order: search.guide.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -274,7 +285,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "cn.wechat",
-            "Purpose: Fetch WeChat Official Account articles/feeds via self-hosted tmwgsicp/wechat-download-api (AGPL-3.0). Use on the China node when standard web search cannot reach WeChat content.",
+            "Purpose: Fetch WeChat Official Account articles/feeds via self-hosted tmwgsicp/wechat-download-api (AGPL-3.0). Use on the China node when standard web search cannot reach WeChat content. If NOT_CONFIGURED/CONNECTION_FAILED, follow the WeChat fetch order in search.guide instead of retrying.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -420,6 +431,10 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
         .unwrap_or(30);
 
     match name {
+        "search.guide" => Ok(obj([
+            ("ok", Json::Bool(true)),
+            ("guide", Json::String(include_str!("../docs/routing.md").into())),
+        ])),
         "search.searxng_cn" => {
             let base =
                 env::var("SEARXNG_CN_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into());
@@ -814,13 +829,52 @@ fn mark_empty(payload: &mut Json, field: &str, error_code: &str) {
     }
 }
 
+/// Known access-gate pages returned with HTTP 200 / exit 0. This is
+/// honest labeling only (raw body stays verbatim): an access page is
+/// not the article, so it must not read as ok:true. The AI re-routes
+/// per search.guide; code never retries or bypasses the gate.
+const ACCESS_MARKERS: &[&str] = &[
+    "环境异常",
+    "当前环境异常，完成验证后即可继续访问",
+    "去验证",
+    "captcha",
+    "verify you are human",
+    "are you a robot",
+];
+
+fn mark_access_restricted(payload: &mut Json, field: &str) {
+    if payload.get("ok") != Some(&Json::Bool(true)) {
+        return;
+    }
+    let body = payload
+        .get(field)
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    // Only short gate pages count; a long article that merely mentions
+    // a marker word stays a success.
+    if body.chars().count() <= 4000
+        && ACCESS_MARKERS.iter().any(|m| body.contains(&m.to_lowercase()))
+    {
+        set_field(payload, "ok", Json::Bool(false));
+        set_field(payload, "access_restricted", Json::Bool(true));
+        set_field(
+            payload,
+            "error_code",
+            Json::String("ACCESS_RESTRICTED".into()),
+        );
+    }
+}
+
 fn expect_body(mut payload: Json) -> Result<Json, String> {
     mark_empty(&mut payload, "raw_body", "EMPTY_RESPONSE");
+    mark_access_restricted(&mut payload, "raw_body");
     Ok(payload)
 }
 
 fn expect_stdout(mut payload: Json) -> Result<Json, String> {
     mark_empty(&mut payload, "stdout", "EMPTY_OUTPUT");
+    mark_access_restricted(&mut payload, "stdout");
     Ok(payload)
 }
 
@@ -1155,6 +1209,45 @@ mod tests {
         ));
         assert_eq!(res.get("ok"), Some(&Json::Bool(true)));
         assert_eq!(res.get("partial"), Some(&Json::Bool(false)));
+    }
+
+    #[test]
+    fn wechat_access_page_is_not_ok() {
+        let payload = obj([
+            ("upstream", s("trafilatura")),
+            ("ok", Json::Bool(true)),
+            (
+                "stdout",
+                s("环境异常 当前环境异常，完成验证后即可继续访问。 去验证"),
+            ),
+        ]);
+        let res = expect_stdout(payload).unwrap();
+        assert_eq!(res.get("ok"), Some(&Json::Bool(false)));
+        assert_eq!(res.get("access_restricted"), Some(&Json::Bool(true)));
+        assert_eq!(
+            res.get("error_code").and_then(Json::as_str),
+            Some("ACCESS_RESTRICTED")
+        );
+    }
+
+    #[test]
+    fn long_article_mentioning_captcha_stays_ok() {
+        let payload = obj([
+            ("upstream", s("firecrawl")),
+            ("ok", Json::Bool(true)),
+            ("raw_body", s(&"article text about captcha systems. ".repeat(300))),
+        ]);
+        let res = expect_body(payload).unwrap();
+        assert_eq!(res.get("ok"), Some(&Json::Bool(true)));
+    }
+
+    #[test]
+    fn guide_tool_returns_routing_manual() {
+        let res = call_tool("search.guide", &obj([])).unwrap();
+        assert_eq!(res.get("ok"), Some(&Json::Bool(true)));
+        let guide = res.get("guide").and_then(Json::as_str).unwrap();
+        assert!(guide.contains("check.ip"), "{guide}");
+        assert!(guide.contains("ACCESS_RESTRICTED"), "{guide}");
     }
 
     #[test]
