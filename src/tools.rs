@@ -12,7 +12,7 @@ pub fn list_tools() -> Json {
     Json::Array(vec![
         tool_def(
             "search.searxng_cn",
-            "Purpose: Query the Shanghai SearXNG instance (China IP) for raw JSON search results (Baidu, Sogou, Quark/Shenma, 360search). Use when searching Chinese domestic web sources. Difference from global: routes solely to China IP; never auto-switches to global.",
+            "Purpose: Query the Shanghai SearXNG instance (China IP) for raw JSON search results (Baidu, Sogou, Quark/Shenma, 360search). Use when searching Chinese domestic web sources. Difference from global: routes solely to China IP; never auto-switches to global. If engines fail (unresponsive_engines) the reply carries partial:true and result_count; zero results with failed engines is ok:false, not a true empty result.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -48,7 +48,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "search.searxng_global",
-            "Purpose: Query a global-IP SearXNG instance (Seattle or Frankfurt) for raw JSON search results (Google, Bing, DuckDuckGo). Use when searching international web sources. Difference from cn: routes solely to the chosen overseas region; never auto-switches to cn or between regions.",
+            "Purpose: Query a global-IP SearXNG instance (Seattle or Frankfurt) for raw JSON search results (Google, Bing, DuckDuckGo). Use when searching international web sources. Difference from cn: routes solely to the chosen overseas region; never auto-switches to cn or between regions. If engines fail (unresponsive_engines) the reply carries partial:true and result_count; zero results with failed engines is ok:false, not a true empty result.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -92,7 +92,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "search.openserp",
-            "Purpose: Query self-hosted karust/openserp browser-backed SERP API (Google, Bing, Yandex, Baidu, DuckDuckGo, Ecosia). Use when SearXNG engines are blocked or raw browser SERP ranks are needed. Separate from SearXNG; no merging.",
+            "Purpose: Query self-hosted karust/openserp browser-backed SERP API (Google, Bing, Yandex, Baidu, DuckDuckGo, Ecosia). Use when SearXNG engines are blocked or raw browser SERP ranks are needed. Separate from SearXNG; no merging. Requires OPENSERP_URL to be set explicitly (self-hosted, e.g. http://127.0.0.1:7000); unset returns error_code NOT_CONFIGURED instead of guessing a default.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -155,7 +155,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "fetch.trafilatura",
-            "Purpose: Extract clean main-body Markdown from a URL using upstream Trafilatura CLI (Apache-2.0). Use as the fast default extractor for static HTML articles and docs. No JS rendering.",
+            "Purpose: Extract clean main-body Markdown from a URL using upstream Trafilatura CLI (Apache-2.0). Use as the fast default extractor for static HTML articles and docs. No JS rendering. Empty extraction returns ok:false with empty:true and error_code EMPTY_OUTPUT, never a silent ok:true.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -173,7 +173,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "fetch.firecrawl",
-            "Purpose: Scrape or crawl a JS-heavy page via internal self-hosted Firecrawl API (AGPL-3.0). Use when static extractors miss dynamically rendered content. Returns raw upstream JSON verbatim.",
+            "Purpose: Scrape or crawl a JS-heavy page via internal self-hosted Firecrawl API (AGPL-3.0). Use when static extractors miss dynamically rendered content. Returns raw upstream JSON verbatim. Requires FIRECRAWL_URL to be set explicitly (e.g. http://127.0.0.1:3002); unset returns error_code NOT_CONFIGURED. Empty response body returns ok:false with empty:true.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -191,7 +191,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "fetch.jina",
-            "Purpose: Convert a URL to LLM-friendly Markdown via self-hosted jina-ai/reader:oss Docker service (port 8081). Use when fetching JS-rendered or CJK pages needing bundled Chromium and CJK fonts. Difference: lighter single-container alternative to Firecrawl/Crawl4AI and supports JS unlike Trafilatura.",
+            "Purpose: Convert a URL to LLM-friendly Markdown via self-hosted jina-ai/reader:oss Docker service. Requires JINA_READER_URL to be set explicitly to the host-mapped address (deploy compose maps host 127.0.0.1:8083 to container 8081; host port 8081 is the Seattle SearXNG instance, never Jina). Unset returns error_code NOT_CONFIGURED; there is no public r.jina.ai fallback. Use when fetching JS-rendered or CJK pages needing bundled Chromium and CJK fonts. Difference: lighter single-container alternative to Firecrawl/Crawl4AI and supports JS unlike Trafilatura. Empty body returns ok:false with empty:true.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -211,7 +211,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "fetch.crawl4ai",
-            "Purpose: Crawl dynamic or session-based pages via self-hosted Crawl4AI API (Apache-2.0). Use when persistent browser profiles, JS hooks, or raw Crawl4AI Markdown output are needed.",
+            "Purpose: Crawl dynamic or session-based pages via self-hosted Crawl4AI API (Apache-2.0). Use when persistent browser profiles, JS hooks, or raw Crawl4AI Markdown output are needed. Requires CRAWL4AI_URL to be set explicitly (e.g. http://127.0.0.1:11235); unset returns error_code NOT_CONFIGURED. Empty response body returns ok:false with empty:true.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -249,7 +249,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "feed.rsshub",
-            "Purpose: Fetch raw RSS/Atom/JSON feed XML from internal self-hosted RSSHub (AGPL-3.0). Use when polling Chinese and global platform updates (Bilibili, Zhihu, Weibo, GitHub). Difference: retrieves structured feeds rather than web search results or single-page HTML.",
+            "Purpose: Fetch raw RSS/Atom/JSON feed XML from internal self-hosted RSSHub (AGPL-3.0). Use when polling Chinese and global platform updates (Bilibili, Zhihu, Weibo, GitHub). Difference: retrieves structured feeds rather than web search results or single-page HTML. Requires RSSHUB_URL to be set explicitly (e.g. http://127.0.0.1:1200); unset returns error_code NOT_CONFIGURED.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -445,9 +445,12 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
             call_searxng(&base, &format!("searxng_global:{region}"), args, timeout)
         }
         "search.openserp" => {
-            let base = env::var("OPENSERP_URL").unwrap_or_else(|_| "http://127.0.0.1:7000".into());
             let engine = req_str(args, "engine")?;
             let text = req_str(args, "text")?;
+            let base = match configured_base("OPENSERP_URL", "openserp", "http://127.0.0.1:7000") {
+                Ok(b) => b,
+                Err(payload) => return Ok(payload),
+            };
             let mut qs = format!("text={}", json::url_encode(text));
             append_opt_param(&mut qs, "lang", args.get("lang"));
             append_opt_param(&mut qs, "region", args.get("region"));
@@ -459,7 +462,7 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
                 json::url_encode(engine),
                 qs
             );
-            http_result("openserp", &url, "GET", &[], None, timeout)
+            expect_body(http_result("openserp", &url, "GET", &[], None, timeout)?)
         }
         "search.one_search" => {
             let bin = env::var("ONE_SEARCH_BIN").unwrap_or_else(|_| "one-search-mcp".into());
@@ -469,7 +472,7 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
                 cmd_args.push("--engine".to_string());
                 cmd_args.push(engine.to_string());
             }
-            cli_result("one-search-mcp", &bin, &cmd_args)
+            expect_stdout(cli_result("one-search-mcp", &bin, &cmd_args)?)
         }
         "fetch.trafilatura" => {
             let bin = env::var("TRAFILATURA_BIN").unwrap_or_else(|_| "trafilatura".into());
@@ -484,10 +487,9 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
                 "--output-format".to_string(),
                 fmt.to_string(),
             ];
-            cli_result("trafilatura", &bin, &cmd_args)
+            expect_stdout(cli_result("trafilatura", &bin, &cmd_args)?)
         }
         "fetch.firecrawl" => {
-            let base = env::var("FIRECRAWL_URL").unwrap_or_else(|_| "http://127.0.0.1:3002".into());
             let target_url = req_str(args, "url")?;
             let mode = args.get("mode").and_then(Json::as_str).unwrap_or("scrape");
             let endpoint = match mode {
@@ -499,53 +501,69 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
                     ));
                 }
             };
+            let base = match configured_base("FIRECRAWL_URL", "firecrawl", "http://127.0.0.1:3002")
+            {
+                Ok(b) => b,
+                Err(payload) => return Ok(payload),
+            };
             let url = format!("{}{endpoint}", base.trim_end_matches('/'));
             let payload = obj([("url", Json::String(target_url.into()))]).to_json_string();
-            http_result(
+            expect_body(http_result(
                 "firecrawl",
                 &url,
                 "POST",
                 &[("Content-Type", "application/json")],
                 Some(&payload),
                 timeout,
-            )
+            )?)
         }
         "fetch.jina" => {
-            let base =
-                env::var("JINA_READER_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".into());
             let target_url = req_str(args, "url")?;
             let accept = args
                 .get("accept")
                 .and_then(Json::as_str)
                 .unwrap_or("text/plain");
+            // Host 8083 -> container 8081 in deploy/docker-compose.phase2.yml.
+            // Host 8081 is Seattle SearXNG; defaulting there returned its 404.
+            let base = match configured_base(
+                "JINA_READER_URL",
+                "jina-reader-oss",
+                "http://127.0.0.1:8083",
+            ) {
+                Ok(b) => b,
+                Err(payload) => return Ok(payload),
+            };
             let url = format!("{}/{target_url}", base.trim_end_matches('/'));
-            http_result(
+            expect_body(http_result(
                 "jina-reader-oss",
                 &url,
                 "GET",
                 &[("Accept", accept)],
                 None,
                 timeout,
-            )
+            )?)
         }
         "fetch.crawl4ai" => {
-            let base = env::var("CRAWL4AI_URL").unwrap_or_else(|_| "http://127.0.0.1:11235".into());
             let target_url = req_str(args, "url")?;
             let endpoint = args
                 .get("endpoint")
                 .and_then(Json::as_str)
                 .unwrap_or("/crawl");
+            let base = match configured_base("CRAWL4AI_URL", "crawl4ai", "http://127.0.0.1:11235") {
+                Ok(b) => b,
+                Err(payload) => return Ok(payload),
+            };
             let url = format!("{}{endpoint}", base.trim_end_matches('/'));
             let payload = obj([("urls", Json::Array(vec![Json::String(target_url.into())]))])
                 .to_json_string();
-            http_result(
+            expect_body(http_result(
                 "crawl4ai",
                 &url,
                 "POST",
                 &[("Content-Type", "application/json")],
                 Some(&payload),
                 timeout,
-            )
+            )?)
         }
         "fetch.scrapling" => {
             let bin = env::var("SCRAPLING_BIN").unwrap_or_else(|_| "scrapling".into());
@@ -557,21 +575,24 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
                 url.to_string(),
                 "-".to_string(),
             ];
-            cli_result("scrapling", &bin, &cmd_args)
+            expect_stdout(cli_result("scrapling", &bin, &cmd_args)?)
         }
         "feed.rsshub" => {
-            let base = env::var("RSSHUB_URL").unwrap_or_else(|_| "http://127.0.0.1:1200".into());
             let route = req_str(args, "route")?;
             if !route.starts_with('/') {
                 return Err("route must start with '/'".into());
             }
+            let base = match configured_base("RSSHUB_URL", "rsshub", "http://127.0.0.1:1200") {
+                Ok(b) => b,
+                Err(payload) => return Ok(payload),
+            };
             let mut url = format!("{}{route}", base.trim_end_matches('/'));
             if let Some(fmt) = args.get("format").and_then(Json::as_str) {
                 let sep = if url.contains('?') { '&' } else { '?' };
                 url.push(sep);
                 url.push_str(&format!("format={}", json::url_encode(fmt)));
             }
-            http_result("rsshub", &url, "GET", &[], None, timeout)
+            expect_body(http_result("rsshub", &url, "GET", &[], None, timeout)?)
         }
         "cn.wechat" => {
             let base =
@@ -695,14 +716,112 @@ fn call_searxng(base: &str, label: &str, args: &Json, timeout: u64) -> Result<Js
     append_opt_param(&mut qs, "time_range", args.get("time_range"));
     append_opt_raw(&mut qs, "pageno", args.get("pageno"));
     let url = format!("{}/search?{qs}", base.trim_end_matches('/'));
-    http_result(
+    Ok(annotate_searxng(http_result(
         label,
         &url,
         "GET",
         &[("Accept", "application/json")],
         None,
         timeout,
-    )
+    )?))
+}
+
+/// Thin status labeling only: raw_body stays verbatim. A 200 with failed
+/// engines is `partial:true`; zero results plus failed engines is not a
+/// true empty result, so it is ok:false. Results plus failed engines stays
+/// ok:true with partial:true.
+fn annotate_searxng(mut payload: Json) -> Json {
+    if payload.get("ok") != Some(&Json::Bool(true)) {
+        return payload;
+    }
+    let body = payload
+        .get("raw_body")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_string();
+    let Ok(parsed) = json::parse(&body) else {
+        mark_empty(&mut payload, "raw_body", "EMPTY_RESPONSE");
+        return payload;
+    };
+    let result_count = match parsed.get("results") {
+        Some(Json::Array(items)) => items.len(),
+        _ => 0,
+    };
+    let unresponsive = parsed
+        .get("unresponsive_engines")
+        .cloned()
+        .unwrap_or(Json::Array(vec![]));
+    let partial = matches!(&unresponsive, Json::Array(items) if !items.is_empty());
+    set_field(
+        &mut payload,
+        "result_count",
+        Json::Number(result_count.to_string()),
+    );
+    set_field(&mut payload, "unresponsive_engines", unresponsive);
+    set_field(&mut payload, "partial", Json::Bool(partial));
+    if partial && result_count == 0 {
+        set_field(&mut payload, "ok", Json::Bool(false));
+        set_field(
+            &mut payload,
+            "error_code",
+            Json::String("SEARXNG_ENGINES_UNRESPONSIVE".into()),
+        );
+    }
+    payload
+}
+
+/// Self-hosted upstreams that may not be installed must be configured
+/// explicitly. Guessing a default port either hits a different service
+/// (Jina 8081 = Seattle SearXNG) or reports a bare connection refusal that
+/// looks like a transient failure instead of "not installed here".
+fn configured_base(env_name: &str, upstream: &str, suggested: &str) -> Result<String, Json> {
+    match env::var(env_name) {
+        Ok(v) if !v.trim().is_empty() => Ok(v),
+        _ => Err(obj([
+            ("upstream", Json::String(upstream.into())),
+            ("ok", Json::Bool(false)),
+            ("configured", Json::Bool(false)),
+            ("error_code", Json::String("NOT_CONFIGURED".into())),
+            ("env_var", Json::String(env_name.into())),
+            ("suggested_base_url", Json::String(suggested.into())),
+            (
+                "error",
+                Json::String(format!(
+                    "{upstream} is not configured on this host: set {env_name} to the self-hosted service address (suggested {suggested} when installed via deploy compose). No default is guessed and no public fallback is used."
+                )),
+            ),
+        ])),
+    }
+}
+
+fn set_field(payload: &mut Json, key: &str, value: Json) {
+    if let Json::Object(map) = payload {
+        map.insert(key.into(), value);
+    }
+}
+
+/// Empty extraction/feed/search output is a failure, not ok:true.
+fn mark_empty(payload: &mut Json, field: &str, error_code: &str) {
+    let is_empty = payload
+        .get(field)
+        .and_then(Json::as_str)
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true);
+    set_field(payload, "empty", Json::Bool(is_empty));
+    if is_empty && payload.get("ok") == Some(&Json::Bool(true)) {
+        set_field(payload, "ok", Json::Bool(false));
+        set_field(payload, "error_code", Json::String(error_code.into()));
+    }
+}
+
+fn expect_body(mut payload: Json) -> Result<Json, String> {
+    mark_empty(&mut payload, "raw_body", "EMPTY_RESPONSE");
+    Ok(payload)
+}
+
+fn expect_stdout(mut payload: Json) -> Result<Json, String> {
+    mark_empty(&mut payload, "stdout", "EMPTY_OUTPUT");
+    Ok(payload)
 }
 
 fn http_result(
@@ -714,20 +833,45 @@ fn http_result(
     timeout: u64,
 ) -> Result<Json, String> {
     match http::request(method, url, headers, body, timeout) {
-        Ok(resp) => Ok(obj([
-            ("upstream", Json::String(upstream.into())),
-            ("endpoint", Json::String(url.into())),
-            ("http_status", Json::Number(resp.status.to_string())),
-            ("elapsed_ms", Json::Number(resp.elapsed_ms.to_string())),
-            ("ok", Json::Bool((200..300).contains(&resp.status))),
-            ("raw_body", Json::String(resp.body)),
-        ])),
-        Err(err) => Ok(obj([
-            ("upstream", Json::String(upstream.into())),
-            ("endpoint", Json::String(url.into())),
-            ("ok", Json::Bool(false)),
-            ("error", Json::String(err)),
-        ])),
+        Ok(resp) => {
+            let ok = (200..300).contains(&resp.status);
+            let mut payload = obj([
+                ("upstream", Json::String(upstream.into())),
+                ("endpoint", Json::String(url.into())),
+                ("http_status", Json::Number(resp.status.to_string())),
+                ("elapsed_ms", Json::Number(resp.elapsed_ms.to_string())),
+                ("ok", Json::Bool(ok)),
+                ("raw_body", Json::String(resp.body)),
+            ]);
+            if !ok {
+                set_field(
+                    &mut payload,
+                    "error_code",
+                    Json::String("UPSTREAM_HTTP_ERROR".into()),
+                );
+            }
+            Ok(payload)
+        }
+        Err(err) => {
+            // Configured-but-unreachable is distinct from NOT_CONFIGURED.
+            let error_code = if err.starts_with("connection failed") {
+                "CONNECTION_FAILED"
+            } else if err.starts_with("only internal http://") {
+                "UNSUPPORTED_URL_SCHEME"
+            } else if err.contains("DNS resolution") || err.contains("no socket address") {
+                "DNS_FAILED"
+            } else {
+                "UPSTREAM_ERROR"
+            };
+            Ok(obj([
+                ("upstream", Json::String(upstream.into())),
+                ("endpoint", Json::String(url.into())),
+                ("ok", Json::Bool(false)),
+                ("configured", Json::Bool(true)),
+                ("error_code", Json::String(error_code.into())),
+                ("error", Json::String(err)),
+            ]))
+        }
     }
 }
 
@@ -831,4 +975,200 @@ fn int_prop(description: &str) -> Json {
         ("type", Json::String("integer".into())),
         ("description", Json::String(description.into())),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn s(v: &str) -> Json {
+        Json::String(v.into())
+    }
+
+    #[test]
+    fn unconfigured_self_hosted_upstreams_report_not_configured() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let cases: [(&str, Json, &str, &str); 5] = [
+            (
+                "search.openserp",
+                obj([("engine", s("google")), ("text", s("test"))]),
+                "OPENSERP_URL",
+                "7000",
+            ),
+            (
+                "fetch.firecrawl",
+                obj([("url", s("https://example.com"))]),
+                "FIRECRAWL_URL",
+                "3002",
+            ),
+            (
+                "fetch.jina",
+                obj([("url", s("https://example.com"))]),
+                "JINA_READER_URL",
+                "8083",
+            ),
+            (
+                "fetch.crawl4ai",
+                obj([("url", s("https://example.com"))]),
+                "CRAWL4AI_URL",
+                "11235",
+            ),
+            (
+                "feed.rsshub",
+                obj([("route", s("/example"))]),
+                "RSSHUB_URL",
+                "1200",
+            ),
+        ];
+        for (tool, args, env_name, port) in cases {
+            unsafe { env::remove_var(env_name) };
+            let res = call_tool(tool, &args).unwrap();
+            assert_eq!(res.get("ok"), Some(&Json::Bool(false)), "{tool}");
+            assert_eq!(
+                res.get("error_code").and_then(Json::as_str),
+                Some("NOT_CONFIGURED"),
+                "{tool}"
+            );
+            assert_eq!(res.get("configured"), Some(&Json::Bool(false)), "{tool}");
+            let suggested = res
+                .get("suggested_base_url")
+                .and_then(Json::as_str)
+                .unwrap_or("");
+            assert!(suggested.contains(port), "{tool}: {suggested}");
+            assert_ne!(suggested, "http://127.0.0.1:8081", "{tool}");
+        }
+    }
+
+    #[test]
+    fn configured_but_unreachable_is_connection_failed_not_not_configured() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        unsafe { env::set_var("FIRECRAWL_URL", "http://127.0.0.1:1") };
+        let res = call_tool("fetch.firecrawl", &obj([("url", s("https://example.com"))])).unwrap();
+        unsafe { env::remove_var("FIRECRAWL_URL") };
+        assert_eq!(res.get("ok"), Some(&Json::Bool(false)));
+        assert_eq!(
+            res.get("error_code").and_then(Json::as_str),
+            Some("CONNECTION_FAILED")
+        );
+    }
+
+    fn serve_once(status_line: &str, body: &str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let response = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn jina_http_error_and_empty_body_are_not_ok() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let port = serve_once("404 Not Found", "not found");
+        unsafe { env::set_var("JINA_READER_URL", format!("http://127.0.0.1:{port}")) };
+        let res = call_tool("fetch.jina", &obj([("url", s("https://example.com"))])).unwrap();
+        assert_eq!(res.get("ok"), Some(&Json::Bool(false)));
+        assert_eq!(
+            res.get("error_code").and_then(Json::as_str),
+            Some("UPSTREAM_HTTP_ERROR")
+        );
+
+        let port = serve_once("200 OK", "   \n");
+        unsafe { env::set_var("JINA_READER_URL", format!("http://127.0.0.1:{port}")) };
+        let res = call_tool("fetch.jina", &obj([("url", s("https://example.com"))])).unwrap();
+        unsafe { env::remove_var("JINA_READER_URL") };
+        assert_eq!(res.get("ok"), Some(&Json::Bool(false)));
+        assert_eq!(res.get("empty"), Some(&Json::Bool(true)));
+        assert_eq!(
+            res.get("error_code").and_then(Json::as_str),
+            Some("EMPTY_RESPONSE")
+        );
+    }
+
+    #[test]
+    fn empty_cli_stdout_is_not_ok() {
+        let payload = obj([
+            ("upstream", s("trafilatura")),
+            ("ok", Json::Bool(true)),
+            ("stdout", s("  \n")),
+        ]);
+        let res = expect_stdout(payload).unwrap();
+        assert_eq!(res.get("ok"), Some(&Json::Bool(false)));
+        assert_eq!(res.get("empty"), Some(&Json::Bool(true)));
+        assert_eq!(
+            res.get("error_code").and_then(Json::as_str),
+            Some("EMPTY_OUTPUT")
+        );
+    }
+
+    fn searxng_payload(body: &str) -> Json {
+        obj([
+            ("upstream", s("searxng_cn")),
+            ("ok", Json::Bool(true)),
+            ("http_status", Json::Number("200".into())),
+            ("raw_body", s(body)),
+        ])
+    }
+
+    #[test]
+    fn searxng_zero_results_with_failed_engines_is_not_ok() {
+        let res = annotate_searxng(searxng_payload(
+            r#"{"results":[],"unresponsive_engines":[["baidu","parsing error"]]}"#,
+        ));
+        assert_eq!(res.get("ok"), Some(&Json::Bool(false)));
+        assert_eq!(res.get("partial"), Some(&Json::Bool(true)));
+        assert_eq!(res.get("result_count"), Some(&Json::Number("0".into())));
+        assert_eq!(
+            res.get("error_code").and_then(Json::as_str),
+            Some("SEARXNG_ENGINES_UNRESPONSIVE")
+        );
+        assert!(res.get("unresponsive_engines").is_some());
+    }
+
+    #[test]
+    fn searxng_results_with_failed_engines_is_partial_ok() {
+        let res = annotate_searxng(searxng_payload(
+            r#"{"results":[{"title":"a"}],"unresponsive_engines":[["google","access denied"]]}"#,
+        ));
+        assert_eq!(res.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(res.get("partial"), Some(&Json::Bool(true)));
+        assert_eq!(res.get("result_count"), Some(&Json::Number("1".into())));
+    }
+
+    #[test]
+    fn searxng_true_zero_results_stays_ok() {
+        let res = annotate_searxng(searxng_payload(
+            r#"{"results":[],"unresponsive_engines":[]}"#,
+        ));
+        assert_eq!(res.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(res.get("partial"), Some(&Json::Bool(false)));
+    }
+
+    #[test]
+    fn jina_description_points_at_host_8083_not_searxng_8081() {
+        let Json::Array(items) = list_tools() else {
+            panic!("tools list must be an array");
+        };
+        let jina = items
+            .iter()
+            .find(|t| t.get("name").and_then(Json::as_str) == Some("fetch.jina"))
+            .unwrap();
+        let desc = jina.get("description").and_then(Json::as_str).unwrap();
+        assert!(desc.contains("8083"), "{desc}");
+        assert!(desc.contains("NOT_CONFIGURED"), "{desc}");
+        assert!(!desc.contains("(port 8081)"), "{desc}");
+    }
 }

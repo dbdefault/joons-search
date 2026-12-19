@@ -13,7 +13,8 @@ services:
     container_name: joons-jina-reader
     restart: unless-stopped
     ports:
-      # Port 8081 is HTTP/1.1 fallback (8080 is h2c).
+      # Container 8081 is HTTP/1.1 fallback (8080 is h2c). Host port is 8083:
+      # host 8081 is the Seattle SearXNG instance. Set JINA_READER_URL=http://127.0.0.1:8083
       - "127.0.0.1:8083:8081"
 
   crawl4ai:

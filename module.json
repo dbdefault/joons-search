@@ -25,7 +25,7 @@
     },
     {
       "category": "Search/SERP",
-      "description": "Query self-hosted openserp, raw result.",
+      "description": "Query self-hosted openserp, raw result. Requires OPENSERP_URL; unset is NOT_CONFIGURED.",
       "id": "search.openserp"
     },
     {
@@ -40,17 +40,17 @@
     },
     {
       "category": "Fetch/Extract",
-      "description": "Scrape JS-heavy page via self-hosted Firecrawl.",
+      "description": "Scrape JS-heavy page via self-hosted Firecrawl. Requires FIRECRAWL_URL; unset is NOT_CONFIGURED.",
       "id": "fetch.firecrawl"
     },
     {
       "category": "Fetch/Extract",
-      "description": "Convert URL to Markdown via self-hosted jina reader.",
+      "description": "Convert URL to Markdown via self-hosted jina reader. Requires JINA_READER_URL (host 8083, not SearXNG 8081); unset is NOT_CONFIGURED.",
       "id": "fetch.jina"
     },
     {
       "category": "Fetch/Crawl",
-      "description": "Crawl dynamic pages via self-hosted Crawl4AI.",
+      "description": "Crawl dynamic pages via self-hosted Crawl4AI. Requires CRAWL4AI_URL; unset is NOT_CONFIGURED.",
       "id": "fetch.crawl4ai"
     },
     {
@@ -60,7 +60,7 @@
     },
     {
       "category": "Feed",
-      "description": "Fetch raw feed via self-hosted RSSHub.",
+      "description": "Fetch raw feed via self-hosted RSSHub. Requires RSSHUB_URL; unset is NOT_CONFIGURED.",
       "id": "feed.rsshub"
     },
     {
