@@ -1,0 +1,10 @@
+[package]
+name = "joons-search"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "JOONS 3.0 transparent pass-through MCP module for pure open-source search, fetch, feed, watch, archive, and media tools."
+repository = "https://github.com/dbdefault/joons-search"
+
+[dependencies]
+# Zero external dependencies: pure std HTTP/1.1 (internal network), CLI pass-through, and MCP stdio JSON-RPC.

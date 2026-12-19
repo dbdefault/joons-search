@@ -1,0 +1,196 @@
+{
+  "args": [
+    "serve"
+  ],
+  "executable": "joons-search",
+  "module": "JOONS Search 261219",
+  "product": "JOONS 3.0",
+  "repository": "dbdefault/joons-search",
+  "revision": "261219",
+  "schema_version": 1,
+  "targets": [
+    "windows-x86_64",
+    "linux-x86_64"
+  ],
+  "tools": [
+    {
+      "category": "Search/CN",
+      "description": "Query Shanghai SearXNG (China IP), raw JSON.",
+      "id": "search.searxng_cn"
+    },
+    {
+      "category": "Search/Global",
+      "description": "Query Seattle or Frankfurt SearXNG, raw JSON.",
+      "id": "search.searxng_global"
+    },
+    {
+      "category": "Search/SERP",
+      "description": "Query self-hosted openserp, raw result.",
+      "id": "search.openserp"
+    },
+    {
+      "category": "Search/Browser",
+      "description": "Invoke one-search-mcp local Chromium search.",
+      "id": "search.one_search"
+    },
+    {
+      "category": "Fetch/Extract",
+      "description": "Extract page Markdown with Trafilatura CLI.",
+      "id": "fetch.trafilatura"
+    },
+    {
+      "category": "Fetch/Extract",
+      "description": "Scrape JS-heavy page via self-hosted Firecrawl.",
+      "id": "fetch.firecrawl"
+    },
+    {
+      "category": "Fetch/Extract",
+      "description": "Convert URL to Markdown via self-hosted jina reader.",
+      "id": "fetch.jina"
+    },
+    {
+      "category": "Fetch/Crawl",
+      "description": "Crawl dynamic pages via self-hosted Crawl4AI.",
+      "id": "fetch.crawl4ai"
+    },
+    {
+      "category": "Fetch/Extract",
+      "description": "Fetch protected pages via Scrapling CLI.",
+      "id": "fetch.scrapling"
+    },
+    {
+      "category": "Feed",
+      "description": "Fetch raw feed via self-hosted RSSHub.",
+      "id": "feed.rsshub"
+    },
+    {
+      "category": "CN/WeChat",
+      "description": "Call wechat-download-api. Requires user approval.",
+      "id": "cn.wechat",
+      "metadata_only": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "API path"
+          },
+          "method": {
+            "type": "string",
+            "description": "HTTP method"
+          },
+          "body": {
+            "type": "string",
+            "description": "Raw JSON body"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "category": "Watch",
+      "description": "Call changedetection.io API. Requires user approval.",
+      "id": "watch.changedetection",
+      "metadata_only": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "API path"
+          },
+          "method": {
+            "type": "string",
+            "description": "HTTP method"
+          },
+          "body": {
+            "type": "string",
+            "description": "Raw JSON body"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "category": "Archive",
+      "description": "ArchiveBox CLI add/list/status. Requires user approval.",
+      "id": "archive.archivebox",
+      "metadata_only": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "add, list, or status"
+          },
+          "url": {
+            "type": "string",
+            "description": "Target URL for add"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "category": "Media",
+      "description": "Video metadata/subtitles via yt-dlp, no download.",
+      "id": "media.ytdlp"
+    },
+    {
+      "category": "Download",
+      "description": "Forward aria2 JSON-RPC. Requires user approval.",
+      "id": "download.aria2",
+      "metadata_only": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "description": "aria2 RPC method"
+          },
+          "params_json": {
+            "type": "string",
+            "description": "Raw JSON params array"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "category": "Download",
+      "description": "gallery-dl inspect or download. Requires user approval.",
+      "id": "download.gallery_dl",
+      "metadata_only": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Gallery URL"
+          },
+          "mode": {
+            "type": "string",
+            "description": "dump_json or download"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "transport": "stdio"
+}

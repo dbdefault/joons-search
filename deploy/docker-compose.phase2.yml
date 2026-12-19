@@ -1,0 +1,63 @@
+# Phase 2: Full pure open-source roster (internal-only bindings on 127.0.0.1)
+# Attach and verify each service one by one; record any blocker and move on.
+services:
+  openserp:
+    image: ghcr.io/karust/openserp:latest
+    container_name: joons-openserp
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7000:7000"
+
+  jina-reader:
+    image: ghcr.io/jina-ai/reader:oss
+    container_name: joons-jina-reader
+    restart: unless-stopped
+    ports:
+      # Port 8081 is HTTP/1.1 fallback (8080 is h2c).
+      - "127.0.0.1:8083:8081"
+
+  crawl4ai:
+    image: unclecode/crawl4ai:latest
+    container_name: joons-crawl4ai
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11235:11235"
+
+  rsshub:
+    image: diygod/rsshub:latest
+    container_name: joons-rsshub
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1200:1200"
+
+  changedetection:
+    image: ghcr.io/dgtlmoon/changedetection.io:latest
+    container_name: joons-changedetection
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - changedetection-data:/datastore
+
+  archivebox:
+    image: archivebox/archivebox:latest
+    container_name: joons-archivebox
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5797:5797"
+    volumes:
+      - archivebox-data:/data
+
+  aria2:
+    image: p3terx/aria2-pro:latest
+    container_name: joons-aria2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6800:6800"
+    volumes:
+      - aria2-downloads:/downloads
+
+volumes:
+  changedetection-data:
+  archivebox-data:
+  aria2-downloads:

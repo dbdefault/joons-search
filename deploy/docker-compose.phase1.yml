@@ -1,0 +1,25 @@
+# Phase 1: SearXNG (CN or Global node) + Firecrawl self-hosted
+# STRICT INTERNAL-ONLY BINDINGS (127.0.0.1). Do not expose publicly.
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: joons-searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      # Mount ./searxng-cn on Shanghai, ./searxng-global on Seattle/Frankfurt
+      - ./searxng-global:/etc/searxng:rw
+
+  firecrawl-api:
+    image: ghcr.io/firecrawl/firecrawl:latest
+    container_name: joons-firecrawl-api
+    restart: unless-stopped
+    environment:
+      USE_DB_AUTHENTICATION: "false"
+      PORT: "3002"
+      HOST: "0.0.0.0"
+    ports:
+      - "127.0.0.1:3002:3002"
+    # Note: Attach upstream Firecrawl Compose dependencies (Playwright, Redis, RabbitMQ, NuQ Postgres)
+    # from the pinned upstream release tag's docker-compose.yaml before starting in production.
