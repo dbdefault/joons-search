@@ -148,7 +148,6 @@ pub fn list_tools() -> Json {
                 (
                     "properties",
                     obj([
-                        ("args", Json::Array(vec![])),
                         (
                             "query",
                             str_prop(
@@ -1042,6 +1041,33 @@ mod tests {
 
     fn s(v: &str) -> Json {
         Json::String(v.into())
+    }
+
+    #[test]
+    fn every_tool_property_schema_is_an_object_with_a_type() {
+        // Hermes rejects the whole tool list when a property schema is not
+        // an object (search.one_search once shipped "args": []).
+        let Json::Array(tools) = list_tools() else {
+            panic!("list_tools must return an array");
+        };
+        assert!(!tools.is_empty());
+        for tool in &tools {
+            let name = tool.get("name").and_then(Json::as_str).unwrap_or("?");
+            let props = tool
+                .get("inputSchema")
+                .and_then(|s| s.get("properties"))
+                .and_then(Json::as_object)
+                .unwrap_or_else(|| panic!("{name}: inputSchema.properties must be an object"));
+            for (prop, schema) in props {
+                let schema_obj = schema
+                    .as_object()
+                    .unwrap_or_else(|| panic!("{name}.{prop}: property schema must be an object"));
+                assert!(
+                    schema_obj.get("type").and_then(Json::as_str).is_some(),
+                    "{name}.{prop}: property schema must declare a type"
+                );
+            }
+        }
     }
 
     #[test]
