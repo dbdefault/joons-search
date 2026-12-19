@@ -16,7 +16,9 @@ search:
 
 engines:
   - name: baidu
-    disabled: false
+    engine: joons_baidu
+    disabled: true  # Explicit engines=baidu only.
+    timeout: 8.5
   - name: sogou
     disabled: false
   - name: quark

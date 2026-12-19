@@ -56,3 +56,26 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 ## Deployment
 
 See `deploy/docker-compose.phase1.yml`, `deploy/docker-compose.phase2.yml`, `deploy/searxng-cn/settings.yml`, and `deploy/searxng-global/settings.yml`. All ports are bound strictly to `127.0.0.1`.
+
+### Baidu general web search
+
+Install `deploy/searxng-cn/joons_baidu.py` as `joons_baidu.py` in the Shanghai
+SearXNG Python package's `searx/engines/` directory. For containers, mount the
+file read-only at that location inside the image. Install the engine before
+using the CN settings. Keep existing server secrets and bind addresses.
+Use the following entry under `engines` and restart SearXNG.
+
+```yaml
+  - name: baidu
+    engine: joons_baidu
+    disabled: true
+    timeout: 8.5
+```
+
+The engine is opt-in to avoid contacting Baidu for unrelated queries.
+Call `search.searxng_cn` with `{"query":"Shanghai Museum","engines":"baidu"}`.
+This reads public www.baidu.com web results and prefers direct result links.
+It does not call Baidu Kaifa or substitute another engine. A challenge suspends
+the engine according to SearXNG policy. Inspect `unresponsive_engines` before
+interpreting an empty result. Run `python deploy/searxng-cn/test_joons_baidu.py`
+in the configured SearXNG environment for offline parser tests.
