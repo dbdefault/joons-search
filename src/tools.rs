@@ -15,7 +15,7 @@ pub fn list_tools() -> Json {
     Json::Array(vec![
         tool_def(
             "search.guide",
-            "Read first before web search/fetch in a task: routing manual. Check exits with check.ip fleet (remember ~60s), route by measured china/global exit not physical location, china order searxng_cn -> openserp baidu -> global, global order searxng_global -> openserp, WeChat fetch order firecrawl -> jina -> crawl4ai -> trafilatura, re-route on 0 results/partial/access-restricted/empty, max 3 routes, report host/exit/engine/elapsed. Code never auto-switches; you judge and re-route.",
+            "Search and URL extraction capabilities, not a priority list. No mandatory first engine. The calling AI chooses tools, evaluates sources and decides whether to cross-check. Check exits with check.ip fleet; report host, exit, engine and elapsed time. No automatic switching.",
             obj([
                 ("type", Json::String("object".into())),
                 ("properties", obj([])),
@@ -48,7 +48,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "search.searxng_cn",
-            "Purpose: Query the Shanghai SearXNG instance (China IP) for raw JSON search results (Baidu, Sogou, Quark/Shenma, 360search). Use when searching Chinese domestic web sources. Difference from global: routes solely to China IP; never auto-switches to global. If engines fail (unresponsive_engines) the reply carries partial:true and result_count; zero results with failed engines is ok:false, not a true empty result. Routing: read search.guide first; re-route yourself on failure.",
+            "Query Shanghai SearXNG for Chinese domestic sources (Baidu, Sogou, Quark/Shenma, 360search). Returns raw JSON, result_count and partial:true for unresponsive engines. Zero results with failed engines is ok:false. No automatic switching.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -84,7 +84,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "search.searxng_global",
-            "Purpose: Query a global-IP SearXNG instance (Seattle or Frankfurt) for raw JSON search results (Google, Bing, DuckDuckGo). Use when searching international web sources. Difference from cn: routes solely to the chosen overseas region; never auto-switches to cn or between regions. If engines fail (unresponsive_engines) the reply carries partial:true and result_count; zero results with failed engines is ok:false, not a true empty result. Routing: read search.guide first; re-route yourself on failure.",
+            "Query Seattle or Frankfurt SearXNG for international sources (Google, Bing, DuckDuckGo). Returns raw JSON, result_count and partial:true for unresponsive engines. Zero results with failed engines is ok:false. No automatic switching.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -128,7 +128,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "search.openserp",
-            "Purpose: Query self-hosted karust/openserp browser-backed SERP API (Google, Bing, Yandex, Baidu, DuckDuckGo, Ecosia). Use when SearXNG engines are blocked or raw browser SERP ranks are needed. Separate from SearXNG; no merging. Requires OPENSERP_URL to be set explicitly (self-hosted, e.g. http://127.0.0.1:7000); unset returns error_code NOT_CONFIGURED instead of guessing a default.",
+            "Purpose: Query self-hosted karust/openserp browser-backed SERP API (Google, Bing, Yandex, Baidu, DuckDuckGo, Ecosia). Returns engine-specific browser results and ranks independently of SearXNG. Requires OPENSERP_URL to be set explicitly (self-hosted, e.g. http://127.0.0.1:7000); unset returns error_code NOT_CONFIGURED instead of guessing a default.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -190,7 +190,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "fetch.trafilatura",
-            "Purpose: Extract clean main-body Markdown from a URL using upstream Trafilatura CLI (Apache-2.0). Use as the fast default extractor for static HTML articles and docs. No JS rendering. Empty extraction returns ok:false with empty:true and error_code EMPTY_OUTPUT, never a silent ok:true. Access pages (WeChat environment-check, captcha, login) return ACCESS_RESTRICTED. Routing order: search.guide.",
+            "Purpose: Extract clean main-body Markdown from static HTML articles and docs using upstream Trafilatura CLI (Apache-2.0). No JS rendering. Empty extraction returns ok:false with empty:true and error_code EMPTY_OUTPUT. Access pages (WeChat environment-check, captcha, login) return ACCESS_RESTRICTED.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -208,7 +208,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "fetch.firecrawl",
-            "Purpose: Scrape or crawl a JS-heavy page via internal self-hosted Firecrawl API (AGPL-3.0). Use when static extractors miss dynamically rendered content. Returns raw upstream JSON verbatim. Requires FIRECRAWL_URL to be set explicitly (e.g. http://127.0.0.1:3002); unset returns error_code NOT_CONFIGURED. Empty response body returns ok:false with empty:true.",
+            "Purpose: Scrape or crawl a URL, including dynamically rendered content, via internal self-hosted Firecrawl API (AGPL-3.0). Returns raw upstream JSON verbatim. Requires FIRECRAWL_URL to be set explicitly (e.g. http://127.0.0.1:3002); unset returns error_code NOT_CONFIGURED. Empty response body returns ok:false with empty:true.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -264,7 +264,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "fetch.scrapling",
-            "Purpose: Fetch and parse pages protected by basic bot checks via upstream Scrapling CLI (BSD-3-Clause). Use only when standard fetchers are blocked. Returns raw stdout/stderr verbatim.",
+            "Purpose: Fetch and parse a URL via upstream Scrapling CLI (BSD-3-Clause) in the requested mode. Returns raw stdout/stderr verbatim.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -309,7 +309,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "cn.wechat",
-            "Purpose: Fetch WeChat Official Account articles/feeds via self-hosted tmwgsicp/wechat-download-api (AGPL-3.0). Use on the China node when standard web search cannot reach WeChat content. If NOT_CONFIGURED/CONNECTION_FAILED, follow the WeChat fetch order in search.guide instead of retrying.",
+            "Purpose: Fetch WeChat Official Account articles/feeds via self-hosted tmwgsicp/wechat-download-api (AGPL-3.0) on the China node. Requires WECHAT_API_URL. The caller decides whether to use another available source.",
             obj([
                 ("type", Json::String("object".into())),
                 (

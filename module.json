@@ -3,10 +3,10 @@
     "serve"
   ],
   "executable": "joons-search",
-  "module": "JOONS Search 261219",
+  "module": "JOONS Search 261220",
   "product": "JOONS 3.0",
   "repository": "dbdefault/joons-search",
-  "revision": "261219",
+  "revision": "261220",
   "schema_version": 1,
   "targets": [
     "windows-x86_64",
@@ -15,7 +15,7 @@
   "tools": [
     {
       "category": "Search/Guide",
-      "description": "Routing manual: check exits, choose china/global engine, re-route on failure. Read first.",
+      "description": "Search and extraction capabilities. The calling AI chooses tools and evaluates results; no mandatory first engine.",
       "id": "search.guide"
     },
     {
