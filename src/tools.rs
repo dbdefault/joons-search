@@ -22,6 +22,32 @@ pub fn list_tools() -> Json {
             ]),
         ),
         tool_def(
+            "search.perq",
+            "Search Perq's public offers API using system curl. Read-only; no claims, signup, credentials, or arbitrary URLs. Returns the raw upstream body and HTTP status.",
+            obj([
+                ("type", Json::String("object".into())),
+                ("properties", obj([
+                    ("q", obj([
+                        ("type", Json::String("string".into())),
+                        ("description", Json::String("Required non-empty public search query.".into())),
+                        ("minLength", Json::Number("1".into())),
+                    ])),
+                    ("limit", obj([
+                        ("type", Json::String("integer".into())),
+                        ("minimum", Json::Number("1".into())),
+                        ("maximum", Json::Number("50".into())),
+                    ])),
+                    ("category", str_prop("Optional Perq category filter.")),
+                    ("type", str_prop("Optional Perq offer type filter.")),
+                    ("audience", str_prop("Optional Perq audience filter.")),
+                    ("status", str_prop("Optional Perq status filter.")),
+                    ("sort", str_prop("Optional Perq sort order.")),
+                ])),
+                ("required", Json::Array(vec![Json::String("q".into())])),
+                ("additionalProperties", Json::Bool(false)),
+            ]),
+        ),
+        tool_def(
             "search.searxng_cn",
             "Purpose: Query the Shanghai SearXNG instance (China IP) for raw JSON search results (Baidu, Sogou, Quark/Shenma, 360search). Use when searching Chinese domestic web sources. Difference from global: routes solely to China IP; never auto-switches to global. If engines fail (unresponsive_engines) the reply carries partial:true and result_count; zero results with failed engines is ok:false, not a true empty result. Routing: read search.guide first; re-route yourself on failure.",
             obj([
@@ -434,6 +460,7 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
             ("ok", Json::Bool(true)),
             ("guide", Json::String(include_str!("../docs/routing.md").into())),
         ])),
+        "search.perq" => call_perq(args, timeout, "curl"),
         "search.searxng_cn" => {
             let base =
                 env::var("SEARXNG_CN_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into());
@@ -721,6 +748,101 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
     }
 }
 
+fn perq_args(args: &Json, timeout: u64) -> Result<Vec<String>, String> {
+    let fields = args.as_object().ok_or("arguments must be an object")?;
+    let q = req_str(args, "q")?;
+    let mut command = vec![
+        "-q".into(),
+        "--silent".into(),
+        "--show-error".into(),
+        "--get".into(),
+        "--proto".into(),
+        "=https".into(),
+        "--max-time".into(),
+        timeout.max(1).to_string(),
+        "--write-out".into(),
+        "\n%{http_code}".into(),
+        "--data-urlencode".into(),
+        format!("q={q}"),
+    ];
+    for (key, value) in fields {
+        match key.as_str() {
+            "q" => {}
+            "limit" => {
+                let Json::Number(n) = value else {
+                    return Err("limit must be an integer between 1 and 50".into());
+                };
+                if !matches!(n.parse::<u32>(), Ok(1..=50)) {
+                    return Err("limit must be an integer between 1 and 50".into());
+                }
+                command.extend(["--data-urlencode".into(), format!("limit={n}")]);
+            }
+            "category" | "type" | "audience" | "status" | "sort" => {
+                let value = value.as_str().ok_or_else(|| format!("{key} must be a string"))?;
+                command.extend(["--data-urlencode".into(), format!("{key}={value}")]);
+            }
+            _ => return Err(format!("unsupported argument '{key}'")),
+        }
+    }
+    command.extend(["--".into(), "https://perq.sh/api/search".into()]);
+    Ok(command)
+}
+
+fn perq_response(exit_code: Option<i32>, stdout: &str, stderr: &str, elapsed_ms: u128) -> Json {
+    let (body, status) = stdout.rsplit_once('\n').unwrap_or((stdout, ""));
+    let status = status.parse::<u16>().ok().filter(|s| (100..=599).contains(s));
+    let ok = exit_code == Some(0) && status.is_some_and(|s| (200..300).contains(&s)) && !body.trim().is_empty();
+    let mut result = obj([
+        ("upstream", Json::String("perq".into())),
+        ("endpoint", Json::String("https://perq.sh/api/search".into())),
+        ("ok", Json::Bool(ok)),
+        ("exit_code", exit_code.map(|n| Json::Number(n.to_string())).unwrap_or(Json::Null)),
+        ("http_status", status.map(|n| Json::Number(n.to_string())).unwrap_or(Json::Null)),
+        ("raw_body", Json::String(body.into())),
+        ("stderr", Json::String(stderr.into())),
+        ("elapsed_ms", Json::Number(elapsed_ms.to_string())),
+    ]);
+    if !ok {
+        let code = if exit_code != Some(0) {
+            "CURL_FAILED"
+        } else if status.is_none() {
+            "INVALID_HTTP_STATUS"
+        } else if !status.is_some_and(|s| (200..300).contains(&s)) {
+            "UPSTREAM_HTTP_ERROR"
+        } else {
+            "EMPTY_RESPONSE"
+        };
+        set_field(&mut result, "error_code", Json::String(code.into()));
+    }
+    result
+}
+
+fn call_perq(args: &Json, timeout: u64, bin: &str) -> Result<Json, String> {
+    let command = perq_args(args, timeout)?;
+    let start = Instant::now();
+    let mut process = Command::new(bin);
+    process.args(command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        process.creation_flags(0x08000000);
+    }
+    match process.output() {
+        Ok(output) => Ok(perq_response(
+            output.status.code(),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+            start.elapsed().as_millis(),
+        )),
+        Err(err) => Ok(obj([
+            ("upstream", Json::String("perq".into())),
+            ("ok", Json::Bool(false)),
+            ("error_code", Json::String("CURL_UNAVAILABLE".into())),
+            ("error", Json::String(err.to_string())),
+        ])),
+    }
+}
+
 fn call_searxng(base: &str, label: &str, args: &Json, timeout: u64) -> Result<Json, String> {
     let query = req_str(args, "query")?;
     let mut qs = format!("q={}&format=json", json::url_encode(query));
@@ -994,7 +1116,9 @@ fn tool_def(name: &str, description: &str, input_schema: Json) -> Json {
     // Write/control tools keep approval; read tools are declared honestly.
     let read_only = !matches!(
         name,
-        "cn.wechat"
+        "fetch.firecrawl"
+            | "fetch.crawl4ai"
+            | "cn.wechat"
             | "watch.changedetection"
             | "archive.archivebox"
             | "download.aria2"
@@ -1041,6 +1165,89 @@ mod tests {
 
     fn s(v: &str) -> Json {
         Json::String(v.into())
+    }
+
+    #[test]
+    fn write_capable_tools_are_not_marked_read_only() {
+        let Json::Array(tools) = list_tools() else {
+            panic!("tools list must be an array");
+        };
+        for name in [
+            "fetch.firecrawl",
+            "fetch.crawl4ai",
+            "cn.wechat",
+            "watch.changedetection",
+            "archive.archivebox",
+            "download.aria2",
+            "download.gallery_dl",
+        ] {
+            let tool = tools.iter()
+                .find(|tool| tool.get("name").and_then(Json::as_str) == Some(name))
+                .unwrap();
+            assert_eq!(
+                tool.get("annotations").and_then(|a| a.get("readOnlyHint")),
+                Some(&Json::Bool(false)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn perq_validates_and_encodes_only_supported_arguments() {
+        let Json::Array(tools) = list_tools() else {
+            panic!("tools list must be an array");
+        };
+        let schema = tools.iter()
+            .find(|tool| tool.get("name").and_then(Json::as_str) == Some("search.perq"))
+            .and_then(|tool| tool.get("inputSchema"))
+            .unwrap();
+        assert_eq!(
+            schema.get("required"),
+            Some(&Json::Array(vec![s("q")]))
+        );
+        assert_eq!(
+            schema.get("properties").and_then(|p| p.get("q")).and_then(|q| q.get("minLength")),
+            Some(&Json::Number("1".into()))
+        );
+        let args = obj([
+            ("q", s("GPU & 한글")),
+            ("limit", Json::Number("50".into())),
+            ("category", s("cloud-gpu")),
+        ]);
+        let command = perq_args(&args, 30).unwrap();
+        assert_eq!(command.first().map(String::as_str), Some("-q"));
+        assert!(command.windows(2).any(|w| w == ["--data-urlencode", "q=GPU & 한글"]));
+        assert!(command.windows(2).any(|w| w == ["--data-urlencode", "limit=50"]));
+        assert_eq!(command.last().map(String::as_str), Some("https://perq.sh/api/search"));
+        assert!(perq_args(&obj([]), 30).is_err());
+        assert!(call_tool("search.perq", &obj([])).is_err());
+        assert!(perq_args(&obj([("q", s(""))]), 30).is_err());
+        assert!(perq_args(&obj([("q", Json::Bool(true))]), 30).is_err());
+        assert!(perq_args(&obj([("q", s(" "))]), 30).is_ok());
+        for limit in ["0", "51", "1.5"] {
+            assert!(perq_args(&obj([("q", s("gpu")), ("limit", Json::Number(limit.into()))]), 30).is_err());
+        }
+        assert!(perq_args(&obj([("q", s("gpu")), ("category", Json::Bool(true))]), 30).is_err());
+        assert!(perq_args(&obj([("q", s("gpu")), ("url", s("https://example.com"))]), 30).is_err());
+    }
+
+    #[test]
+    fn perq_preserves_body_and_reports_failures() {
+        let success = perq_response(Some(0), "{\"results\":[]}\n200", "", 1);
+        assert_eq!(success.get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(success.get("raw_body").and_then(Json::as_str), Some("{\"results\":[]}"));
+        for (exit, output, code) in [
+            (Some(0), "unavailable\n503", "UPSTREAM_HTTP_ERROR"),
+            (Some(0), "\n200", "EMPTY_RESPONSE"),
+            (Some(0), "body\nbad", "INVALID_HTTP_STATUS"),
+            (Some(28), "\n000", "CURL_FAILED"),
+        ] {
+            let result = perq_response(exit, output, "failure", 1);
+            assert_eq!(result.get("ok"), Some(&Json::Bool(false)));
+            assert_eq!(result.get("error_code").and_then(Json::as_str), Some(code));
+        }
+        let missing = call_perq(&obj([("q", s("gpu"))]), 1, "joons-search-nonexistent-curl").unwrap();
+        assert_eq!(missing.get("error_code").and_then(Json::as_str), Some("CURL_UNAVAILABLE"));
     }
 
     #[test]

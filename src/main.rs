@@ -72,22 +72,25 @@ fn handle_request(req: &Json) -> Option<Json> {
             let empty = obj([]);
             let args = p.get("arguments").unwrap_or(&empty);
             match tools::call_tool(name, args) {
-                Ok(payload) => jsonrpc_ok(
-                    resp_id,
-                    obj([(
-                        "content",
-                        Json::Array(vec![obj([
-                            ("type", Json::String("text".into())),
-                            ("text", Json::String(payload.to_json_string())),
-                        ])]),
-                    )]),
-                ),
+                Ok(payload) => jsonrpc_ok(resp_id, tool_result(payload)),
                 Err(err) => jsonrpc_error(resp_id, -32602, &err),
             }
         }
         other => jsonrpc_error(resp_id, -32601, &format!("method not found: {other}")),
     };
     Some(msg)
+}
+
+fn tool_result(payload: Json) -> Json {
+    let content = Json::Array(vec![obj([
+        ("type", Json::String("text".into())),
+        ("text", Json::String(payload.to_json_string())),
+    ])]);
+    if payload.get("probe") == Some(&Json::Bool(true)) {
+        obj([("content", content), ("structuredContent", payload)])
+    } else {
+        obj([("content", content)])
+    }
 }
 
 fn jsonrpc_ok(id: Json, result: Json) -> Json {
@@ -117,18 +120,72 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_all_17_tools_with_explicit_names() {
+    fn probe_result_includes_matching_structured_content() {
+        let payload = obj([
+            ("ok", Json::Bool(true)),
+            ("probe", Json::Bool(true)),
+            ("tool", Json::String("search.perq".into())),
+        ]);
+        let result = tool_result(payload.clone());
+        assert_eq!(result.get("structuredContent"), Some(&payload));
+        let Some(Json::Array(content)) = result.get("content") else {
+            panic!("content must be an array");
+        };
+        let text = content[0].get("text").and_then(Json::as_str).unwrap();
+        assert_eq!(json::parse(text).unwrap(), payload);
+        assert!(tool_result(obj([("ok", Json::Bool(true))])).get("structuredContent").is_none());
+    }
+
+    #[test]
+    fn contract_arguments_satisfy_listed_required_fields() {
+        let contract = json::parse(include_str!("../search.contract.json")).unwrap();
+        let Some(Json::Array(cases)) = contract.get("contracts") else {
+            panic!("contracts must be an array");
+        };
+        let Json::Array(tools) = tools::list_tools() else {
+            panic!("tools must be an array");
+        };
+        for case in cases {
+            let name = case.get("tool").and_then(Json::as_str).unwrap();
+            let tool = tools.iter()
+                .find(|tool| tool.get("name").and_then(Json::as_str) == Some(name))
+                .unwrap();
+            let schema = tool.get("inputSchema").unwrap();
+            let args = case.get("arguments").and_then(Json::as_object).unwrap();
+            if case.get("metadata_only") == Some(&Json::Bool(true)) {
+                assert!(args.is_empty(), "{name}: metadata-only arguments must be empty");
+                assert_eq!(case.get("schema"), Some(schema), "{name}: metadata schema mismatch");
+                continue;
+            }
+            if let Some(Json::Array(required)) = schema.get("required") {
+                for field in required {
+                    let field = field.as_str().unwrap();
+                    let value = args.get(field).unwrap_or_else(|| panic!("{name}: missing {field}"));
+                    let property = schema.get("properties").and_then(|p| p.get(field)).unwrap();
+                    match property.get("type").and_then(Json::as_str) {
+                        Some("string") => assert!(matches!(value, Json::String(s) if !s.is_empty()), "{name}.{field}"),
+                        Some("integer") => assert!(matches!(value, Json::Number(n) if n.parse::<i64>().is_ok()), "{name}.{field}"),
+                        other => panic!("{name}.{field}: unsupported required type {other:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lists_all_18_tools_with_explicit_names() {
         let list = tools::list_tools();
         let Json::Array(items) = list else {
             panic!("tools list must be an array");
         };
-        assert_eq!(items.len(), 17);
+        assert_eq!(items.len(), 18);
         let names: Vec<&str> = items
             .iter()
             .filter_map(|t| t.get("name").and_then(Json::as_str))
             .collect();
         for expected in [
             "search.guide",
+            "search.perq",
             "search.searxng_cn",
             "search.searxng_global",
             "search.openserp",

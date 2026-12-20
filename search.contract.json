@@ -5,8 +5,34 @@
   ],
   "contracts": [
     {
-      "tool": "search.searxng_cn",
+      "tool": "search.guide",
       "arguments": {},
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "probe", "tool"],
+        "properties": {
+          "ok": {"const": true},
+          "probe": {"const": true},
+          "tool": {"const": "search.guide"}
+        }
+      }
+    },
+    {
+      "tool": "search.perq",
+      "arguments": {"q": "GPU", "limit": 1},
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "probe", "tool"],
+        "properties": {
+          "ok": {"const": true},
+          "probe": {"const": true},
+          "tool": {"const": "search.perq"}
+        }
+      }
+    },
+    {
+      "tool": "search.searxng_cn",
+      "arguments": {"query": "example"},
       "output_schema": {
         "type": "object",
         "required": [
@@ -29,7 +55,7 @@
     },
     {
       "tool": "search.searxng_global",
-      "arguments": {},
+      "arguments": {"query": "example"},
       "output_schema": {
         "type": "object",
         "required": [
@@ -52,7 +78,7 @@
     },
     {
       "tool": "search.openserp",
-      "arguments": {},
+      "arguments": {"engine": "google", "text": "example"},
       "output_schema": {
         "type": "object",
         "required": [
@@ -75,7 +101,7 @@
     },
     {
       "tool": "search.one_search",
-      "arguments": {},
+      "arguments": {"query": "example"},
       "output_schema": {
         "type": "object",
         "required": [
@@ -98,7 +124,7 @@
     },
     {
       "tool": "fetch.trafilatura",
-      "arguments": {},
+      "arguments": {"url": "https://example.invalid/"},
       "output_schema": {
         "type": "object",
         "required": [
@@ -121,30 +147,20 @@
     },
     {
       "tool": "fetch.firecrawl",
+      "metadata_only": true,
       "arguments": {},
-      "output_schema": {
+      "schema": {
         "type": "object",
-        "required": [
-          "ok",
-          "probe",
-          "tool"
-        ],
         "properties": {
-          "ok": {
-            "const": true
-          },
-          "probe": {
-            "const": true
-          },
-          "tool": {
-            "const": "fetch.firecrawl"
-          }
-        }
+          "url": {"type": "string", "description": "Target URL to scrape or crawl."},
+          "mode": {"type": "string", "description": "Endpoint mode: 'scrape' (default) or 'crawl'."}
+        },
+        "required": ["url"]
       }
     },
     {
       "tool": "fetch.jina",
-      "arguments": {},
+      "arguments": {"url": "https://example.invalid/"},
       "output_schema": {
         "type": "object",
         "required": [
@@ -167,30 +183,20 @@
     },
     {
       "tool": "fetch.crawl4ai",
+      "metadata_only": true,
       "arguments": {},
-      "output_schema": {
+      "schema": {
         "type": "object",
-        "required": [
-          "ok",
-          "probe",
-          "tool"
-        ],
         "properties": {
-          "ok": {
-            "const": true
-          },
-          "probe": {
-            "const": true
-          },
-          "tool": {
-            "const": "fetch.crawl4ai"
-          }
-        }
+          "url": {"type": "string", "description": "Target URL to crawl."},
+          "endpoint": {"type": "string", "description": "Optional API path (default '/crawl')."}
+        },
+        "required": ["url"]
       }
     },
     {
       "tool": "fetch.scrapling",
-      "arguments": {},
+      "arguments": {"url": "https://example.invalid/"},
       "output_schema": {
         "type": "object",
         "required": [
@@ -213,7 +219,7 @@
     },
     {
       "tool": "feed.rsshub",
-      "arguments": {},
+      "arguments": {"route": "/example"},
       "output_schema": {
         "type": "object",
         "required": [
@@ -243,21 +249,20 @@
         "properties": {
           "path": {
             "type": "string",
-            "description": "API path"
+            "description": "API path starting with '/' (passed verbatim to WECHAT_API_URL)."
           },
           "method": {
             "type": "string",
-            "description": "HTTP method"
+            "description": "Optional HTTP method: GET (default) or POST."
           },
           "body": {
             "type": "string",
-            "description": "Raw JSON body"
+            "description": "Optional raw JSON request body for POST."
           }
         },
         "required": [
           "path"
-        ],
-        "additionalProperties": false
+        ]
       }
     },
     {
@@ -269,21 +274,20 @@
         "properties": {
           "path": {
             "type": "string",
-            "description": "API path"
+            "description": "API path starting with '/', e.g. '/api/v1/watch'."
           },
           "method": {
             "type": "string",
-            "description": "HTTP method"
+            "description": "Optional HTTP method: GET (default) or POST."
           },
           "body": {
             "type": "string",
-            "description": "Raw JSON body"
+            "description": "Optional raw JSON payload for POST."
           }
         },
         "required": [
           "path"
-        ],
-        "additionalProperties": false
+        ]
       }
     },
     {
@@ -295,22 +299,21 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "add, list, or status"
+            "description": "CLI action: 'add' (default), 'list', or 'status'."
           },
           "url": {
             "type": "string",
-            "description": "Target URL for add"
+            "description": "Target URL when action is 'add'."
           }
         },
         "required": [
           "action"
-        ],
-        "additionalProperties": false
+        ]
       }
     },
     {
       "tool": "media.ytdlp",
-      "arguments": {},
+      "arguments": {"url": "https://example.invalid/"},
       "output_schema": {
         "type": "object",
         "required": [
@@ -340,17 +343,16 @@
         "properties": {
           "method": {
             "type": "string",
-            "description": "aria2 RPC method"
+            "description": "aria2 JSON-RPC method, e.g. 'aria2.addUri', 'aria2.getGlobalStat', 'aria2.tellActive'."
           },
           "params_json": {
             "type": "string",
-            "description": "Raw JSON params array"
+            "description": "Optional raw JSON array string for RPC params (default '[]')."
           }
         },
         "required": [
           "method"
-        ],
-        "additionalProperties": false
+        ]
       }
     },
     {
@@ -362,17 +364,16 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "Gallery URL"
+            "description": "Target gallery URL."
           },
           "mode": {
             "type": "string",
-            "description": "dump_json or download"
+            "description": "Mode: 'dump_json' (default, --dump-json) or 'download'."
           }
         },
         "required": [
           "url"
-        ],
-        "additionalProperties": false
+        ]
       }
     }
   ]

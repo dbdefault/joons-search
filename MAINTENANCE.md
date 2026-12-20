@@ -9,7 +9,7 @@
 
 ## Architecture and boundaries
 
-[AGENTS.md](AGENTS.md) is authoritative. `main::handle_request` implements newline-delimited JSON-RPC stdio, `initialize`, `ping`, `tools/list`, and `tools/call`; notifications have no reply. `tools::list_tools` declares 17 tools; `tools::call_tool` dispatches one upstream per call. [src/json.rs](src/json.rs) handles JSON and URL encoding; `http::request` in [src/http.rs](src/http.rs) is a direct HTTP client, not a general HTTPS client. [search.contract.json](search.contract.json), [module.json](module.json), [STANDARD.md](STANDARD.md), and source tests describe contracts. The embedded guide is compiled from [docs/routing.md](docs/routing.md).
+[AGENTS.md](AGENTS.md) is authoritative. `main::handle_request` implements newline-delimited JSON-RPC stdio, `initialize`, `ping`, `tools/list`, and `tools/call`; notifications have no reply. `tools::list_tools` declares 18 tools; `tools::call_tool` dispatches one upstream per call. [src/json.rs](src/json.rs) handles JSON and URL encoding; `http::request` in [src/http.rs](src/http.rs) is a direct HTTP client, not a general HTTPS client. Perq uses system curl for its fixed HTTPS API. [search.contract.json](search.contract.json), [module.json](module.json), [STANDARD.md](STANDARD.md), and source tests describe contracts. The embedded guide is compiled from [docs/routing.md](docs/routing.md).
 
 The routing guide advises clients to measure exits using `check.ip` fleet, cache approximately 60 seconds, honor explicit user choice, judge output, and use at most three routes unless asked otherwise. If check fails, the guide says proceed with defaults and disclose it. Route by measured exit, not physical location. Routing is a client decision, never implicit server failover.
 
@@ -20,6 +20,7 @@ Required arguments are bold; others are optional. Strings are passed to upstream
 | Tool / upstream | Arguments and default |
 | --- | --- |
 | `search.guide` | none |
+| `search.perq` / Perq public search | **`q`**, integer `limit` (1–50), strings `category`, `type`, `audience`, `status`, `sort` |
 | `search.searxng_cn` / SearXNG | **`query`**, `language`, `categories`, `engines`, `time_range`, integer `pageno` |
 | `search.searxng_global` / SearXNG | same plus `region`: `seattle` default or `frankfurt`; other regions rejected |
 | `search.openserp` / OpenSERP | **`engine`**, **`text`**, `lang`, `region`, integer `limit`, integer `extract` |
@@ -37,7 +38,7 @@ Required arguments are bold; others are optional. Strings are passed to upstream
 | `download.aria2` / aria2 JSON-RPC | **`method`**, `params_json` JSON-encoded string (default `[]`) |
 | `download.gallery_dl` / gallery-dl CLI | **`url`**, `mode` (`dump_json` default or `download`) |
 
-Required strings must be nonempty. WeChat and changedetection descriptions suggest GET/POST and slash-prefixed paths, but dispatch forwards supplied method and path; do not assume validation. `params_json` is parsed JSON, not an MCP array parameter. Archive `action` is required despite its description mentioning a default. These control tools can mutate upstream state: `cn.wechat`, `watch.changedetection`, `archive.archivebox`, `download.aria2`, and `download.gallery_dl`. Obtain authorization before writes, downloads or other external effects.
+Required strings must be nonempty. WeChat and changedetection descriptions suggest GET/POST and slash-prefixed paths, but dispatch forwards supplied method and path; do not assume validation. `params_json` is parsed JSON, not an MCP array parameter. Archive `action` is required despite its description mentioning a default. `fetch.firecrawl` and `fetch.crawl4ai` can start crawl jobs, and these control tools can mutate upstream state: `cn.wechat`, `watch.changedetection`, `archive.archivebox`, `download.aria2`, and `download.gallery_dl`. Their annotations are not read-only. Obtain authorization before writes, downloads or other external effects.
 
 ## Configuration
 
@@ -47,7 +48,7 @@ Configuration is process environment, not a configuration-file overlay. [src/too
 * `OPENSERP_URL`, `FIRECRAWL_URL`, `JINA_READER_URL`, `CRAWL4AI_URL`, and `RSSHUB_URL` must be nonblank. Suggested addresses in errors are not active defaults. Jina has no public fallback.
 * `WECHAT_API_URL`, `CHANGEDETECTION_URL`, `ARIA2_RPC_URL` default respectively to `http://127.0.0.1:8090`, `http://127.0.0.1:5000`, and `http://127.0.0.1:6800/jsonrpc`.
 * `ONE_SEARCH_BIN`, `TRAFILATURA_BIN`, `SCRAPLING_BIN`, `ARCHIVEBOX_BIN`, `YTDLP_BIN`, `GALLERY_DL_BIN` override executable names; defaults are respectively `one-search-mcp`, `trafilatura`, `scrapling`, `archivebox`, `yt-dlp`, `gallery-dl`.
-* `JOONS_SEARCH_TIMEOUT_SECS` parses as unsigned seconds, default 30 on missing or invalid input; it applies to HTTP, not the CLI child process. `JOONS_CONTRACT_PROBE=1` returns a synthetic response before normal dispatch: never mistake it for a live upstream check.
+* `JOONS_SEARCH_TIMEOUT_SECS` parses as unsigned seconds, default 30 on missing or invalid input; it applies to direct HTTP and to Perq curl's total timeout (minimum one second), not other CLI children. `JOONS_CONTRACT_PROBE=1` returns a synthetic response before normal dispatch: never mistake it for a live upstream check.
 
 The internal HTTP transport accepts `http://` endpoints only, has no hidden redirects or retries, and applies connect/read/write timeouts. A target URL passed to an extractor is distinct from the service endpoint. Do not copy private service settings into documentation or reports.
 
@@ -75,7 +76,7 @@ This matrix covers the environment variables read by this module's runtime, rath
 | `ARCHIVEBOX_BIN` | ArchiveBox CLI | `archivebox` | executable name or path |
 | `YTDLP_BIN` | yt-dlp CLI | `yt-dlp` | executable name or path |
 | `GALLERY_DL_BIN` | gallery-dl CLI | `gallery-dl` | executable name or path |
-| `JOONS_SEARCH_TIMEOUT_SECS` | direct HTTP client | 30 seconds | unsigned integer; invalid uses default; not a subprocess deadline |
+| `JOONS_SEARCH_TIMEOUT_SECS` | direct HTTP client and Perq curl | 30 seconds | unsigned integer; invalid uses default; Perq minimum one second |
 | `JOONS_CONTRACT_PROBE` | dispatch | normal execution | exactly `1` returns a synthetic probe, bypassing normal dispatch |
 
 The five explicitly configured services reject whitespace-only values. The other URL and binary overrides use `env::var` fallback on lookup failure, not blank-value validation: an empty value does not activate their documented default. `PATH` and executable permissions affect normal OS command lookup; `PATH` is not read as a module-specific setting. Upstream processes can have their own settings and requirements, outside this table.
@@ -83,7 +84,7 @@ The five explicitly configured services reject whitespace-only values. The other
 | Context | Requirements and evidence |
 | --- | --- |
 | Build | [Cargo.toml](Cargo.toml) declares Rust edition 2024 and no external crate dependencies; use a Rust toolchain supporting that edition and Cargo. No minimum toolchain version is pinned there. |
-| Transport | [src/main.rs](src/main.rs) uses newline-delimited stdio; reserve stdout for protocol. [src/http.rs](src/http.rs) supports direct HTTP only; HTTPS target pages may still be passed to an upstream extractor. |
+| Transport | [src/main.rs](src/main.rs) uses newline-delimited stdio; reserve stdout for protocol. [src/http.rs](src/http.rs) supports direct HTTP only; Perq uses system curl for HTTPS. |
 | HTTP tools | Each selected upstream must already be reachable at its chosen endpoint; optional explicitly configured services are not presumed installed. Timeout is per HTTP socket operation, not a total wall-clock or CLI limit. |
 | CLI tools | The selected upstream executable and its own dependencies must already be available to the server process; `Command::new(...).output()` captures output and reports spawn errors. No shell is invoked by this wrapper. |
 | Targets and deployment | [module.json](module.json) lists Windows and Linux x86_64; [README.md](README.md) documents the Windows build target. [deploy/docker-compose.phase1.yml](deploy/docker-compose.phase1.yml) and [deploy/docker-compose.phase2.yml](deploy/docker-compose.phase2.yml) are example service definitions, not proof of availability. |
@@ -98,9 +99,12 @@ The executable is a stdio MCP server, not a search subcommand CLI. A client star
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search.guide","arguments":{}}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search.searxng_global","arguments":{"query":"example query","region":"seattle"}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fetch.trafilatura","arguments":{"url":"https://example.invalid/article"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"search.perq","arguments":{"q":"GPU","limit":1}}}
 ```
 
-Each `tools/call` success wraps a JSON-encoded payload in `result.content[0].text`; parse that text and inspect its `ok`. Invalid tool arguments produce JSON-RPC errors, not an `ok:false` payload. HTTP payloads include `http_status`, `raw_body`, `endpoint`, `elapsed_ms`; CLI payloads include `exit_code`, `stdout`, `stderr`, and elapsed time when launched. A successful envelope does not prove useful content or upstream semantic success, particularly raw aria2 JSON-RPC error bodies.
+Each `tools/call` success wraps a JSON-encoded payload in `result.content[0].text`; parse that text and inspect its `ok`. The isolated contract probe also returns the same object in `result.structuredContent`. Invalid tool arguments produce JSON-RPC errors, not an `ok:false` payload. HTTP payloads include `http_status`, `raw_body`, `endpoint`, `elapsed_ms`; CLI payloads include `exit_code`, `stdout`, `stderr`, and elapsed time when launched. A successful envelope does not prove useful content or upstream semantic success, particularly raw aria2 JSON-RPC error bodies.
+
+Perq runs `curl -q --get --data-urlencode` without a shell against the fixed `https://perq.sh/api/search`; it sends no configured credentials and does not follow redirects. It exposes only offer search, not pack lookup, trends, changes, claims or subscriptions. Queries are sent to Perq. It returns `raw_body`, `http_status`, `exit_code`, `stderr` and `elapsed_ms`; `CURL_UNAVAILABLE`, `CURL_FAILED`, `INVALID_HTTP_STATUS`, `UPSTREAM_HTTP_ERROR` and `EMPTY_RESPONSE` identify failures. The probe contract exercises no network or executable.
 
 ## Failure tree
 
@@ -152,7 +156,7 @@ Trace: `call_searxng` → `http_result` → `annotate_searxng`; a 200 did not me
 
 ## Change, verification and rollback
 
-### Known baseline discrepancies at `fe22377`
+### Historical baseline discrepancies at `fe22377`
 
 With JOONS Developer `d193347`, the following check on Windows returned `MANIFEST_MISMATCH` even though the Rust tests passed. Use the Windows `.exe` suffix where applicable:
 
@@ -160,7 +164,7 @@ With JOONS Developer `d193347`, the following check on Windows returned `MANIFES
 joons-developer check --server target/release/joons-search --module module.json --contract search.contract.json
 ```
 
-Compare `tools[].id` in [module.json](module.json) against `contracts[].tool` in [search.contract.json]. `search.guide` is in the former but missing from the latter. The checker's `Suite::bind` validates the inventory before this can be treated as an upstream network error. For a code repair, compare the complete tool sets, launch arguments, metadata flags and schemas with the running server. Add a contract matching the real guide behavior and retest without enabling live network probes for metadata-only tools. Do not drop a tool from the public manifest to satisfy the fixture.
+At that revision, `search.guide` was in [module.json](module.json) but missing from [search.contract.json](search.contract.json); the probe contract now includes it. The checker's `Suite::bind` validates the inventory before this can be treated as an upstream network error. Compare complete tool sets, launch arguments, metadata flags and schemas with the running server, and retest without enabling live network probes for metadata-only tools. Do not drop a tool from the public manifest to satisfy the fixture.
 
 `cargo fmt --all --check` also reported existing formatting differences, including in [src/tools.rs](src/tools.rs). Keep formatter-only work distinct from changes to the search routing policy. These observations apply to the pinned revision, not all future builds.
 
