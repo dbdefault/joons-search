@@ -26,23 +26,22 @@ pub fn list_tools() -> Json {
             "Search Perq's public offers API using system curl. Read-only; no claims, signup, credentials, or arbitrary URLs. Returns the raw upstream body and HTTP status.",
             obj([
                 ("type", Json::String("object".into())),
-                ("properties", obj([
-                    ("q", obj([
-                        ("type", Json::String("string".into())),
-                        ("description", Json::String("Required non-empty public search query.".into())),
-                        ("minLength", Json::Number("1".into())),
-                    ])),
-                    ("limit", obj([
-                        ("type", Json::String("integer".into())),
-                        ("minimum", Json::Number("1".into())),
-                        ("maximum", Json::Number("50".into())),
-                    ])),
-                    ("category", str_prop("Optional Perq category filter.")),
-                    ("type", str_prop("Optional Perq offer type filter.")),
-                    ("audience", str_prop("Optional Perq audience filter.")),
-                    ("status", str_prop("Optional Perq status filter.")),
-                    ("sort", str_prop("Optional Perq sort order.")),
-                ])),
+                (
+                    "properties",
+                    serde_json::json!({
+                        "q": {
+                            "type": "string",
+                            "description": "Required non-empty public search query.",
+                            "minLength": 1
+                        },
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                        "category": str_prop("Optional Perq category filter."),
+                        "type": str_prop("Optional Perq offer type filter."),
+                        "audience": str_prop("Optional Perq audience filter."),
+                        "status": str_prop("Optional Perq status filter."),
+                        "sort": str_prop("Optional Perq sort order.")
+                    }),
+                ),
                 ("required", Json::Array(vec![Json::String("q".into())])),
                 ("additionalProperties", Json::Bool(false)),
             ]),
@@ -458,7 +457,10 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
     match name {
         "search.guide" => Ok(obj([
             ("ok", Json::Bool(true)),
-            ("guide", Json::String(include_str!("../docs/routing.md").into())),
+            (
+                "guide",
+                Json::String(include_str!("../docs/routing.md").into()),
+            ),
         ])),
         "search.perq" => call_perq(args, timeout, "curl"),
         "search.searxng_cn" => {
@@ -548,7 +550,7 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
                 Err(payload) => return Ok(payload),
             };
             let url = format!("{}{endpoint}", base.trim_end_matches('/'));
-            let payload = obj([("url", Json::String(target_url.into()))]).to_json_string();
+            let payload = obj([("url", Json::String(target_url.into()))]).to_string();
             expect_body(http_result(
                 "firecrawl",
                 &url,
@@ -595,8 +597,7 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
                 Err(payload) => return Ok(payload),
             };
             let url = format!("{}{endpoint}", base.trim_end_matches('/'));
-            let payload = obj([("urls", Json::Array(vec![Json::String(target_url.into())]))])
-                .to_json_string();
+            let payload = serde_json::json!({"urls": [target_url]}).to_string();
             expect_body(http_result(
                 "crawl4ai",
                 &url,
@@ -716,7 +717,7 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
                 ("method", Json::String(method.into())),
                 ("params", params),
             ])
-            .to_json_string();
+            .to_string();
             http_result(
                 "aria2",
                 &base,
@@ -769,16 +770,15 @@ fn perq_args(args: &Json, timeout: u64) -> Result<Vec<String>, String> {
         match key.as_str() {
             "q" => {}
             "limit" => {
-                let Json::Number(n) = value else {
+                let Some(n @ 1..=50) = value.as_u64() else {
                     return Err("limit must be an integer between 1 and 50".into());
                 };
-                if !matches!(n.parse::<u32>(), Ok(1..=50)) {
-                    return Err("limit must be an integer between 1 and 50".into());
-                }
                 command.extend(["--data-urlencode".into(), format!("limit={n}")]);
             }
             "category" | "type" | "audience" | "status" | "sort" => {
-                let value = value.as_str().ok_or_else(|| format!("{key} must be a string"))?;
+                let value = value
+                    .as_str()
+                    .ok_or_else(|| format!("{key} must be a string"))?;
                 command.extend(["--data-urlencode".into(), format!("{key}={value}")]);
             }
             _ => return Err(format!("unsupported argument '{key}'")),
@@ -790,18 +790,23 @@ fn perq_args(args: &Json, timeout: u64) -> Result<Vec<String>, String> {
 
 fn perq_response(exit_code: Option<i32>, stdout: &str, stderr: &str, elapsed_ms: u128) -> Json {
     let (body, status) = stdout.rsplit_once('\n').unwrap_or((stdout, ""));
-    let status = status.parse::<u16>().ok().filter(|s| (100..=599).contains(s));
-    let ok = exit_code == Some(0) && status.is_some_and(|s| (200..300).contains(&s)) && !body.trim().is_empty();
-    let mut result = obj([
-        ("upstream", Json::String("perq".into())),
-        ("endpoint", Json::String("https://perq.sh/api/search".into())),
-        ("ok", Json::Bool(ok)),
-        ("exit_code", exit_code.map(|n| Json::Number(n.to_string())).unwrap_or(Json::Null)),
-        ("http_status", status.map(|n| Json::Number(n.to_string())).unwrap_or(Json::Null)),
-        ("raw_body", Json::String(body.into())),
-        ("stderr", Json::String(stderr.into())),
-        ("elapsed_ms", Json::Number(elapsed_ms.to_string())),
-    ]);
+    let status = status
+        .parse::<u16>()
+        .ok()
+        .filter(|s| (100..=599).contains(s));
+    let ok = exit_code == Some(0)
+        && status.is_some_and(|s| (200..300).contains(&s))
+        && !body.trim().is_empty();
+    let mut result = serde_json::json!({
+        "upstream": "perq",
+        "endpoint": "https://perq.sh/api/search",
+        "ok": ok,
+        "exit_code": exit_code,
+        "http_status": status,
+        "raw_body": body,
+        "stderr": stderr,
+        "elapsed_ms": elapsed_ms
+    });
     if !ok {
         let code = if exit_code != Some(0) {
             "CURL_FAILED"
@@ -888,11 +893,7 @@ fn annotate_searxng(mut payload: Json) -> Json {
         .cloned()
         .unwrap_or(Json::Array(vec![]));
     let partial = matches!(&unresponsive, Json::Array(items) if !items.is_empty());
-    set_field(
-        &mut payload,
-        "result_count",
-        Json::Number(result_count.to_string()),
-    );
+    set_field(&mut payload, "result_count", Json::from(result_count));
     set_field(&mut payload, "unresponsive_engines", unresponsive);
     set_field(&mut payload, "partial", Json::Bool(partial));
     if partial && result_count == 0 {
@@ -975,7 +976,9 @@ fn mark_access_restricted(payload: &mut Json, field: &str) {
     // Only short gate pages count; a long article that merely mentions
     // a marker word stays a success.
     if body.chars().count() <= 4000
-        && ACCESS_MARKERS.iter().any(|m| body.contains(&m.to_lowercase()))
+        && ACCESS_MARKERS
+            .iter()
+            .any(|m| body.contains(&m.to_lowercase()))
     {
         set_field(payload, "ok", Json::Bool(false));
         set_field(payload, "access_restricted", Json::Bool(true));
@@ -1013,8 +1016,8 @@ fn http_result(
             let mut payload = obj([
                 ("upstream", Json::String(upstream.into())),
                 ("endpoint", Json::String(url.into())),
-                ("http_status", Json::Number(resp.status.to_string())),
-                ("elapsed_ms", Json::Number(resp.elapsed_ms.to_string())),
+                ("http_status", Json::from(resp.status)),
+                ("elapsed_ms", Json::from(resp.elapsed_ms)),
                 ("ok", Json::Bool(ok)),
                 ("raw_body", Json::String(resp.body)),
             ]);
@@ -1055,17 +1058,13 @@ fn cli_result(upstream: &str, bin: &str, args: &[String]) -> Result<Json, String
     match Command::new(bin).args(args).output() {
         Ok(output) => {
             let elapsed_ms = start.elapsed().as_millis();
-            let exit_code = output
-                .status
-                .code()
-                .map(|c| Json::Number(c.to_string()))
-                .unwrap_or(Json::Null);
+            let exit_code = Json::from(output.status.code());
             Ok(obj([
                 ("upstream", Json::String(upstream.into())),
                 ("binary", Json::String(bin.into())),
                 ("ok", Json::Bool(output.status.success())),
                 ("exit_code", exit_code),
-                ("elapsed_ms", Json::Number(elapsed_ms.to_string())),
+                ("elapsed_ms", Json::from(elapsed_ms)),
                 (
                     "stdout",
                     Json::String(String::from_utf8_lossy(&output.stdout).into_owned()),
@@ -1108,7 +1107,7 @@ fn append_opt_raw(qs: &mut String, key: &str, val: Option<&Json>) {
         qs.push('&');
         qs.push_str(key);
         qs.push('=');
-        qs.push_str(n);
+        qs.push_str(&n.to_string());
     }
 }
 
@@ -1181,7 +1180,8 @@ mod tests {
             "download.aria2",
             "download.gallery_dl",
         ] {
-            let tool = tools.iter()
+            let tool = tools
+                .iter()
                 .find(|tool| tool.get("name").and_then(Json::as_str) == Some(name))
                 .unwrap();
             assert_eq!(
@@ -1197,45 +1197,61 @@ mod tests {
         let Json::Array(tools) = list_tools() else {
             panic!("tools list must be an array");
         };
-        let schema = tools.iter()
+        let schema = tools
+            .iter()
             .find(|tool| tool.get("name").and_then(Json::as_str) == Some("search.perq"))
             .and_then(|tool| tool.get("inputSchema"))
             .unwrap();
-        assert_eq!(
-            schema.get("required"),
-            Some(&Json::Array(vec![s("q")]))
-        );
-        assert_eq!(
-            schema.get("properties").and_then(|p| p.get("q")).and_then(|q| q.get("minLength")),
-            Some(&Json::Number("1".into()))
-        );
+        assert_eq!(schema.get("required"), Some(&Json::Array(vec![s("q")])));
+        assert_eq!(schema["properties"]["q"]["minLength"], 1);
         let args = obj([
             ("q", s("GPU & 한글")),
-            ("limit", Json::Number("50".into())),
+            ("limit", Json::from(50)),
             ("category", s("cloud-gpu")),
         ]);
         let command = perq_args(&args, 30).unwrap();
         assert_eq!(command.first().map(String::as_str), Some("-q"));
-        assert!(command.windows(2).any(|w| w == ["--data-urlencode", "q=GPU & 한글"]));
-        assert!(command.windows(2).any(|w| w == ["--data-urlencode", "limit=50"]));
-        assert_eq!(command.last().map(String::as_str), Some("https://perq.sh/api/search"));
+        assert!(
+            command
+                .windows(2)
+                .any(|w| w == ["--data-urlencode", "q=GPU & 한글"])
+        );
+        assert!(
+            command
+                .windows(2)
+                .any(|w| w == ["--data-urlencode", "limit=50"])
+        );
+        assert_eq!(
+            command.last().map(String::as_str),
+            Some("https://perq.sh/api/search")
+        );
         assert!(perq_args(&obj([]), 30).is_err());
         assert!(call_tool("search.perq", &obj([])).is_err());
         assert!(perq_args(&obj([("q", s(""))]), 30).is_err());
         assert!(perq_args(&obj([("q", Json::Bool(true))]), 30).is_err());
         assert!(perq_args(&obj([("q", s(" "))]), 30).is_ok());
         for limit in ["0", "51", "1.5"] {
-            assert!(perq_args(&obj([("q", s("gpu")), ("limit", Json::Number(limit.into()))]), 30).is_err());
+            let args = obj([("q", s("gpu")), ("limit", json::parse(limit).unwrap())]);
+            assert!(perq_args(&args, 30).is_err());
         }
         assert!(perq_args(&obj([("q", s("gpu")), ("category", Json::Bool(true))]), 30).is_err());
-        assert!(perq_args(&obj([("q", s("gpu")), ("url", s("https://example.com"))]), 30).is_err());
+        assert!(
+            perq_args(
+                &obj([("q", s("gpu")), ("url", s("https://example.com"))]),
+                30
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn perq_preserves_body_and_reports_failures() {
         let success = perq_response(Some(0), "{\"results\":[]}\n200", "", 1);
         assert_eq!(success.get("ok"), Some(&Json::Bool(true)));
-        assert_eq!(success.get("raw_body").and_then(Json::as_str), Some("{\"results\":[]}"));
+        assert_eq!(
+            success.get("raw_body").and_then(Json::as_str),
+            Some("{\"results\":[]}")
+        );
         for (exit, output, code) in [
             (Some(0), "unavailable\n503", "UPSTREAM_HTTP_ERROR"),
             (Some(0), "\n200", "EMPTY_RESPONSE"),
@@ -1246,8 +1262,12 @@ mod tests {
             assert_eq!(result.get("ok"), Some(&Json::Bool(false)));
             assert_eq!(result.get("error_code").and_then(Json::as_str), Some(code));
         }
-        let missing = call_perq(&obj([("q", s("gpu"))]), 1, "joons-search-nonexistent-curl").unwrap();
-        assert_eq!(missing.get("error_code").and_then(Json::as_str), Some("CURL_UNAVAILABLE"));
+        let missing =
+            call_perq(&obj([("q", s("gpu"))]), 1, "joons-search-nonexistent-curl").unwrap();
+        assert_eq!(
+            missing.get("error_code").and_then(Json::as_str),
+            Some("CURL_UNAVAILABLE")
+        );
     }
 
     #[test]
@@ -1405,7 +1425,7 @@ mod tests {
         obj([
             ("upstream", s("searxng_cn")),
             ("ok", Json::Bool(true)),
-            ("http_status", Json::Number("200".into())),
+            ("http_status", Json::from(200)),
             ("raw_body", s(body)),
         ])
     }
@@ -1417,7 +1437,7 @@ mod tests {
         ));
         assert_eq!(res.get("ok"), Some(&Json::Bool(false)));
         assert_eq!(res.get("partial"), Some(&Json::Bool(true)));
-        assert_eq!(res.get("result_count"), Some(&Json::Number("0".into())));
+        assert_eq!(res.get("result_count"), Some(&Json::from(0)));
         assert_eq!(
             res.get("error_code").and_then(Json::as_str),
             Some("SEARXNG_ENGINES_UNRESPONSIVE")
@@ -1432,7 +1452,7 @@ mod tests {
         ));
         assert_eq!(res.get("ok"), Some(&Json::Bool(true)));
         assert_eq!(res.get("partial"), Some(&Json::Bool(true)));
-        assert_eq!(res.get("result_count"), Some(&Json::Number("1".into())));
+        assert_eq!(res.get("result_count"), Some(&Json::from(1)));
     }
 
     #[test]
@@ -1468,7 +1488,10 @@ mod tests {
         let payload = obj([
             ("upstream", s("firecrawl")),
             ("ok", Json::Bool(true)),
-            ("raw_body", s(&"article text about captcha systems. ".repeat(300))),
+            (
+                "raw_body",
+                s(&"article text about captcha systems. ".repeat(300)),
+            ),
         ]);
         let res = expect_body(payload).unwrap();
         assert_eq!(res.get("ok"), Some(&Json::Bool(true)));
