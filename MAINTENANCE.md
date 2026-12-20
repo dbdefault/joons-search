@@ -1,0 +1,178 @@
+# Maintainer guide
+
+## Quick recovery
+
+1. Preserve the failing request and sanitized response, tool name, selected region, elapsed time and version. Do not publish queries, URLs, credentials or private endpoints.
+2. Check `tools/list` and call `search.guide`; inspect the tool payload, not only the JSON-RPC envelope. Identify bad arguments, missing configuration, transport, upstream status or empty/restricted content below.
+3. Compare the exact dispatch and tests in [src/tools.rs](src/tools.rs), [src/http.rs](src/http.rs) and [src/main.rs](src/main.rs). Reproduce with a synthetic fixture or local mock before changing code. Do not bypass access controls.
+4. The client may explicitly choose another route under [docs/routing.md](docs/routing.md); the server must never automatically retry, fail over, detect regions, merge or rank results. Report the attempted route and uncertainty.
+
+## Architecture and boundaries
+
+[AGENTS.md](AGENTS.md) is authoritative. `main::handle_request` implements newline-delimited JSON-RPC stdio, `initialize`, `ping`, `tools/list`, and `tools/call`; notifications have no reply. `tools::list_tools` declares 17 tools; `tools::call_tool` dispatches one upstream per call. [src/json.rs](src/json.rs) handles JSON and URL encoding; `http::request` in [src/http.rs](src/http.rs) is a direct HTTP client, not a general HTTPS client. [search.contract.json](search.contract.json), [module.json](module.json), [STANDARD.md](STANDARD.md), and source tests describe contracts. The embedded guide is compiled from [docs/routing.md](docs/routing.md).
+
+The routing guide advises clients to measure exits using `check.ip` fleet, cache approximately 60 seconds, honor explicit user choice, judge output, and use at most three routes unless asked otherwise. If check fails, the guide says proceed with defaults and disclose it. Route by measured exit, not physical location. Routing is a client decision, never implicit server failover.
+
+## MCP tools and upstreams
+
+Required arguments are bold; others are optional. Strings are passed to upstreams unless noted. Schema descriptions are not necessarily enforced range validation: inspect dispatch before relying on a constraint.
+
+| Tool / upstream | Arguments and default |
+| --- | --- |
+| `search.guide` | none |
+| `search.searxng_cn` / SearXNG | **`query`**, `language`, `categories`, `engines`, `time_range`, integer `pageno` |
+| `search.searxng_global` / SearXNG | same plus `region`: `seattle` default or `frankfurt`; other regions rejected |
+| `search.openserp` / OpenSERP | **`engine`**, **`text`**, `lang`, `region`, integer `limit`, integer `extract` |
+| `search.one_search` / one-search-mcp CLI | **`query`**, `engine` |
+| `fetch.trafilatura` / Trafilatura CLI | **`url`**, `output_format` (default `markdown`) |
+| `fetch.firecrawl` / Firecrawl | **`url`**, `mode` (`scrape` default or `crawl`) |
+| `fetch.jina` / self-hosted Jina Reader | **`url`**, `accept` (default `text/plain`) |
+| `fetch.crawl4ai` / Crawl4AI | **`url`**, `endpoint` (default `/crawl`) |
+| `fetch.scrapling` / Scrapling CLI | **`url`**, `mode` (default `get`) |
+| `feed.rsshub` / RSSHub | **`route`** beginning `/`, `format` |
+| `cn.wechat` / wechat-download-api | **`path`**, `method` (default `GET`), `body` string |
+| `watch.changedetection` / changedetection.io | **`path`**, `method` (default `GET`), `body` string |
+| `archive.archivebox` / ArchiveBox CLI | **`action`** (`add`, `list`, `status`); `url` required for `add` |
+| `media.ytdlp` / yt-dlp CLI | **`url`**, `mode` (`info` default or `subs`; both skip download) |
+| `download.aria2` / aria2 JSON-RPC | **`method`**, `params_json` JSON-encoded string (default `[]`) |
+| `download.gallery_dl` / gallery-dl CLI | **`url`**, `mode` (`dump_json` default or `download`) |
+
+Required strings must be nonempty. WeChat and changedetection descriptions suggest GET/POST and slash-prefixed paths, but dispatch forwards supplied method and path; do not assume validation. `params_json` is parsed JSON, not an MCP array parameter. Archive `action` is required despite its description mentioning a default. These control tools can mutate upstream state: `cn.wechat`, `watch.changedetection`, `archive.archivebox`, `download.aria2`, and `download.gallery_dl`. Obtain authorization before writes, downloads or other external effects.
+
+## Configuration
+
+Configuration is process environment, not a configuration-file overlay. [src/tools.rs](src/tools.rs) `call_tool` and `configured_base` are decisive:
+
+* `SEARXNG_CN_URL` defaults to `http://127.0.0.1:8080`; Seattle chooses `SEARXNG_GLOBAL_SEATTLE_URL`, then `SEARXNG_GLOBAL_URL`, then `http://127.0.0.1:8081`; Frankfurt chooses `SEARXNG_GLOBAL_FRANKFURT_URL`, then `http://127.0.0.1:8082`. The legacy global variable is Seattle-only.
+* `OPENSERP_URL`, `FIRECRAWL_URL`, `JINA_READER_URL`, `CRAWL4AI_URL`, and `RSSHUB_URL` must be nonblank. Suggested addresses in errors are not active defaults. Jina has no public fallback.
+* `WECHAT_API_URL`, `CHANGEDETECTION_URL`, `ARIA2_RPC_URL` default respectively to `http://127.0.0.1:8090`, `http://127.0.0.1:5000`, and `http://127.0.0.1:6800/jsonrpc`.
+* `ONE_SEARCH_BIN`, `TRAFILATURA_BIN`, `SCRAPLING_BIN`, `ARCHIVEBOX_BIN`, `YTDLP_BIN`, `GALLERY_DL_BIN` override executable names; defaults are respectively `one-search-mcp`, `trafilatura`, `scrapling`, `archivebox`, `yt-dlp`, `gallery-dl`.
+* `JOONS_SEARCH_TIMEOUT_SECS` parses as unsigned seconds, default 30 on missing or invalid input; it applies to HTTP, not the CLI child process. `JOONS_CONTRACT_PROBE=1` returns a synthetic response before normal dispatch: never mistake it for a live upstream check.
+
+The internal HTTP transport accepts `http://` endpoints only, has no hidden redirects or retries, and applies connect/read/write timeouts. A target URL passed to an extractor is distinct from the service endpoint. Do not copy private service settings into documentation or reports.
+
+### Environment and requirements matrix
+
+This matrix covers the environment variables read by this module's runtime, rather than variables that an independently installed upstream may itself consume. Source: `call_tool` and `configured_base` in [src/tools.rs](src/tools.rs). The listed loopback addresses are source defaults or suggestions, not evidence of any running service.
+
+| Variable | Consumer | If unset | Requirement / precedence |
+| --- | --- | --- | --- |
+| `SEARXNG_CN_URL` | China SearXNG | `http://127.0.0.1:8080` | HTTP endpoint |
+| `SEARXNG_GLOBAL_SEATTLE_URL` | Seattle SearXNG | next row, then `http://127.0.0.1:8081` | wins over legacy value when present |
+| `SEARXNG_GLOBAL_URL` | Seattle SearXNG only | Seattle default | legacy fallback; not used for Frankfurt |
+| `SEARXNG_GLOBAL_FRANKFURT_URL` | Frankfurt SearXNG | `http://127.0.0.1:8082` | independent of Seattle |
+| `OPENSERP_URL` | OpenSERP | `NOT_CONFIGURED` | nonblank; suggested `http://127.0.0.1:7000` |
+| `FIRECRAWL_URL` | Firecrawl | `NOT_CONFIGURED` | nonblank; suggested `http://127.0.0.1:3002` |
+| `JINA_READER_URL` | Jina Reader | `NOT_CONFIGURED` | nonblank; suggested `http://127.0.0.1:8083` |
+| `CRAWL4AI_URL` | Crawl4AI | `NOT_CONFIGURED` | nonblank; suggested `http://127.0.0.1:11235` |
+| `RSSHUB_URL` | RSSHub | `NOT_CONFIGURED` | nonblank; suggested `http://127.0.0.1:1200` |
+| `WECHAT_API_URL` | WeChat API | `http://127.0.0.1:8090` | HTTP endpoint |
+| `CHANGEDETECTION_URL` | changedetection.io | `http://127.0.0.1:5000` | HTTP endpoint |
+| `ARIA2_RPC_URL` | aria2 JSON-RPC | `http://127.0.0.1:6800/jsonrpc` | full HTTP RPC endpoint |
+| `ONE_SEARCH_BIN` | one-search CLI | `one-search-mcp` | executable name or path |
+| `TRAFILATURA_BIN` | Trafilatura CLI | `trafilatura` | executable name or path |
+| `SCRAPLING_BIN` | Scrapling CLI | `scrapling` | executable name or path |
+| `ARCHIVEBOX_BIN` | ArchiveBox CLI | `archivebox` | executable name or path |
+| `YTDLP_BIN` | yt-dlp CLI | `yt-dlp` | executable name or path |
+| `GALLERY_DL_BIN` | gallery-dl CLI | `gallery-dl` | executable name or path |
+| `JOONS_SEARCH_TIMEOUT_SECS` | direct HTTP client | 30 seconds | unsigned integer; invalid uses default; not a subprocess deadline |
+| `JOONS_CONTRACT_PROBE` | dispatch | normal execution | exactly `1` returns a synthetic probe, bypassing normal dispatch |
+
+The five explicitly configured services reject whitespace-only values. The other URL and binary overrides use `env::var` fallback on lookup failure, not blank-value validation: an empty value does not activate their documented default. `PATH` and executable permissions affect normal OS command lookup; `PATH` is not read as a module-specific setting. Upstream processes can have their own settings and requirements, outside this table.
+
+| Context | Requirements and evidence |
+| --- | --- |
+| Build | [Cargo.toml](Cargo.toml) declares Rust edition 2024 and no external crate dependencies; use a Rust toolchain supporting that edition and Cargo. No minimum toolchain version is pinned there. |
+| Transport | [src/main.rs](src/main.rs) uses newline-delimited stdio; reserve stdout for protocol. [src/http.rs](src/http.rs) supports direct HTTP only; HTTPS target pages may still be passed to an upstream extractor. |
+| HTTP tools | Each selected upstream must already be reachable at its chosen endpoint; optional explicitly configured services are not presumed installed. Timeout is per HTTP socket operation, not a total wall-clock or CLI limit. |
+| CLI tools | The selected upstream executable and its own dependencies must already be available to the server process; `Command::new(...).output()` captures output and reports spawn errors. No shell is invoked by this wrapper. |
+| Targets and deployment | [module.json](module.json) lists Windows and Linux x86_64; [README.md](README.md) documents the Windows build target. [deploy/docker-compose.phase1.yml](deploy/docker-compose.phase1.yml) and [deploy/docker-compose.phase2.yml](deploy/docker-compose.phase2.yml) are example service definitions, not proof of availability. |
+| Contract probe | `JOONS_CONTRACT_PROBE=1` returns `ok`, `probe`, `tool`, and `note` without a live upstream. It cannot verify transport, credentials, binaries, or result quality. |
+
+## Examples and interpreting responses
+
+The executable is a stdio MCP server, not a search subcommand CLI. A client starts `joons-search`; each input line is a JSON-RPC object. After MCP initialization, send each line one at a time as a separate message, not as one JSON object. These synthetic requests are illustrative; only run calls with appropriate authorization and a controlled upstream:
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"tools/list"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search.guide","arguments":{}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search.searxng_global","arguments":{"query":"example query","region":"seattle"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fetch.trafilatura","arguments":{"url":"https://example.invalid/article"}}}
+```
+
+Each `tools/call` success wraps a JSON-encoded payload in `result.content[0].text`; parse that text and inspect its `ok`. Invalid tool arguments produce JSON-RPC errors, not an `ok:false` payload. HTTP payloads include `http_status`, `raw_body`, `endpoint`, `elapsed_ms`; CLI payloads include `exit_code`, `stdout`, `stderr`, and elapsed time when launched. A successful envelope does not prove useful content or upstream semantic success, particularly raw aria2 JSON-RPC error bodies.
+
+## Failure tree
+
+* `NOT_CONFIGURED`: required service variable missing/blank. Confirm intended service and configuration; do not guess a port. `CONNECTION_FAILED`, `DNS_FAILED`, `UNSUPPORTED_URL_SCHEME`, and `UPSTREAM_ERROR` are different transport paths. See `configured_base` and `http_result`.
+* `UPSTREAM_HTTP_ERROR`: inspect sanitized status and raw body; HTTP 2xx alone does not prove useful extraction. `EMPTY_RESPONSE` or `EMPTY_OUTPUT` applies only to wrappers using `expect_body` or `expect_stdout`. Missing CLI binaries return `ok:false` and an error; nonzero exits retain stderr. CLI execution has no wrapper timeout.
+* `ACCESS_RESTRICTED`: `mark_access_restricted` labels recognized markers in successful outputs of at most 4,000 characters; it is not a complete gate detector. Never bypass login, captcha or paywalls; report unresolved restrictions.
+* `annotate_searxng`: results plus failed engines give `partial:true` and `ok:true`; zero plus failed engines gives `SEARXNG_ENGINES_UNRESPONSIVE`; zero without reported failures is not automatically a transport failure. Invalid nonempty JSON is not necessarily labeled empty: inspect raw content.
+* Unsupported region or mode, missing required string, invalid `params_json`, or a feed route without `/` produces an argument error. Inspect exact request and dispatch, rather than retrying unchanged.
+
+## Worked synthetic failure dialogues and repairs
+
+These are illustrative, source-derived exchanges, not observed service results. `example.invalid` is deliberately non-routable; do not execute these examples against a real service. Object key order is immaterial.
+
+### Invalid region: repair the request, not routing code
+
+Client input:
+
+```json
+{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"search.searxng_global","arguments":{"query":"example","region":"invalid"}}}
+```
+
+Server output:
+
+```json
+{"jsonrpc":"2.0","id":11,"error":{"code":-32602,"message":"unsupported region 'invalid': must be 'seattle' or 'frankfurt' (no auto-fallback)"}}
+```
+
+Trace: `main::handle_request` calls `call_tool`; region selection rejects the value before any upstream request. Repair the caller to select an explicitly intended supported region, for example replace `"region":"invalid"` with `"region":"seattle"`; do not add automatic selection. Regression: `rejects_invalid_global_region_without_fallback` in [src/main.rs](src/main.rs); add coverage for the corrected argument against a synthetic endpoint and assert no other endpoint is contacted.
+
+### Missing service versus failed engines
+
+Client input with `FIRECRAWL_URL` absent:
+
+```json
+{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"fetch.firecrawl","arguments":{"url":"https://example.invalid/article"}}}
+```
+
+The JSON-RPC response is successful at the protocol level, but `result.content[0].text` is a JSON string whose decoded object is:
+
+```json
+{"upstream":"firecrawl","ok":false,"configured":false,"error_code":"NOT_CONFIGURED","env_var":"FIRECRAWL_URL","suggested_base_url":"http://127.0.0.1:3002","error":"firecrawl is not configured on this host: set FIRECRAWL_URL to the self-hosted service address (suggested http://127.0.0.1:3002 when installed via deploy compose). No default is guessed and no public fallback is used."}
+```
+
+Trace: `configured_base` exits before HTTP. Repair: if an authorized service actually exists, the operator supplies its verified HTTP endpoint to the server process; otherwise report unavailable. A suggested URL is not evidence of a running service. Check `unconfigured_self_hosted_upstreams_report_not_configured` and `configured_but_unreachable_is_connection_failed_not_not_configured` in [src/tools.rs](src/tools.rs): blank/missing and unreachable configurations must remain distinct.
+
+For a different synthetic case, `search.searxng_cn` receives `{"query":"example"}` and a controlled mock returns HTTP 200 with body `{"results":[],"unresponsive_engines":[["engine","parsing error"]]}`. The decoded tool payload contains exactly the fields `upstream`, `endpoint`, `http_status`, `elapsed_ms`, `ok`, `raw_body`, `result_count`, `unresponsive_engines`, `partial`, and `error_code`; the decisive values are `ok:false`, `result_count:0`, `partial:true`, and `error_code:"SEARXNG_ENGINES_UNRESPONSIVE"`. Endpoint and elapsed time depend on the mock.
+
+Trace: `call_searxng` → `http_result` → `annotate_searxng`; a 200 did not mean that the engine responded. Repair the underlying upstream/engine configuration only after identifying its cause, or have the client explicitly choose another route as the guide permits. Regression-check all three cases in [src/tools.rs](src/tools.rs): `searxng_zero_results_with_failed_engines_is_not_ok`, `searxng_results_with_failed_engines_is_partial_ok`, and `searxng_true_zero_results_stays_ok`; verify raw body preservation and no server-side retries. For empty or gated extraction also check `jina_http_error_and_empty_body_are_not_ok`, `wechat_access_page_is_not_ok`, and `long_article_mentioning_captcha_stays_ok`. These test names describe existing tests, not tests run by this document.
+
+## Change, verification and rollback
+
+### Known baseline discrepancies at `fe22377`
+
+With JOONS Developer `d193347`, the following check on Windows returned `MANIFEST_MISMATCH` even though the Rust tests passed. Use the Windows `.exe` suffix where applicable:
+
+```sh
+joons-developer check --server target/release/joons-search --module module.json --contract search.contract.json
+```
+
+Compare `tools[].id` in [module.json](module.json) against `contracts[].tool` in [search.contract.json]. `search.guide` is in the former but missing from the latter. The checker's `Suite::bind` validates the inventory before this can be treated as an upstream network error. For a code repair, compare the complete tool sets, launch arguments, metadata flags and schemas with the running server. Add a contract matching the real guide behavior and retest without enabling live network probes for metadata-only tools. Do not drop a tool from the public manifest to satisfy the fixture.
+
+`cargo fmt --all --check` also reported existing formatting differences, including in [src/tools.rs](src/tools.rs). Keep formatter-only work distinct from changes to the search routing policy. These observations apply to the pinned revision, not all future builds.
+
+Before changes, record the baseline revision, intended contract, sanitized reproduction, upstream availability and applicable approval boundary. Read [AGENTS.md](AGENTS.md): feature branch, draft PR, no direct main commits; add a failing regression first when changing behavior, including missing-program coverage for wrappers. Review schema and wire compatibility, actual subprocess arguments, side effects, privacy and all routes.
+
+After changes, authorized maintainers run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`, and JOONS Developer contract checks; the README also lists a locked release build and Windows target build. Use local mocks or synthetic inputs for isolated regressions; separately perform an authorized real MCP call on the deployed target as required by AGENTS. Record commands, exit codes, full relevant output, tested revision and unverified targets. Never claim deployment from a local build.
+
+For an approved update, compare the new revision and contracts with the recorded baseline, retain a known-good release and configuration, and let the authorized operator deploy. If a regression appears, restore the approved known-good release and configuration through the operator's normal change process; verify the same sanitized reproduction and MCP call afterward. Rollback does not undo upstream writes or downloads; assess those separately, and do not erase evidence.
+
+## GitHub-only handoff
+
+1. In the repository, locate the failing symbol: start with `call_tool`, `configured_base`, or `annotate_searxng` in [src/tools.rs](src/tools.rs), then follow [src/http.rs](src/http.rs) and [src/main.rs](src/main.rs) as needed. Compare the relevant existing regression and preserve explicit routing, without automatic failover.
+2. With authorization, edit on a new feature branch or fork, not `main`, and open a Draft PR. Attach the sanitized reproduction, expected and actual fields, root-cause hypothesis, affected revision, and proposed regression; omit private queries, endpoints, credentials and raw sensitive content.
+3. Inspect the complete PR diff and any available GitHub checks; record their actual outcomes or absence. Do not treat browser-visible checks as proof of native or deployed behavior. Hand off the commands and target checks in [Change, verification and rollback](#change-verification-and-rollback) to an authorized maintainer with native access, including the real MCP verification; report anything unrun.
+4. If an approved change must be reversed, have an authorized maintainer use a reviewed revert PR targeting the specific change, preserving unrelated work. Deployment rollback is a separate operator action. Re-run the relevant regression and authorized MCP verification on the restored revision, and report the evidence; do not assume a revert undoes upstream side effects.

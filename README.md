@@ -1,5 +1,7 @@
 # joons-search
 
+[Maintainer guide and quick recovery](MAINTENANCE.md) — start here for tool contracts, configuration, diagnosis, and safe verification.
+
 JOONS 3.0 transparent pass-through MCP module (`edition = "2024"`, MIT, zero external crate dependencies).
 
 ## Design Principles
