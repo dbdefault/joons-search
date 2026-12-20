@@ -31,7 +31,7 @@ fn main() {
             )),
         };
         if let Some(resp) = response {
-            let _ = writeln!(out, "{}", resp.to_json_string());
+            let _ = writeln!(out, "{resp}");
             let _ = out.flush();
         }
     }
@@ -84,7 +84,7 @@ fn handle_request(req: &Json) -> Option<Json> {
 fn tool_result(payload: Json) -> Json {
     let content = Json::Array(vec![obj([
         ("type", Json::String("text".into())),
-        ("text", Json::String(payload.to_json_string())),
+        ("text", Json::String(payload.to_string())),
     ])]);
     if payload.get("probe") == Some(&Json::Bool(true)) {
         obj([("content", content), ("structuredContent", payload)])
@@ -108,7 +108,7 @@ fn jsonrpc_error(id: Json, code: i32, message: &str) -> Json {
         (
             "error",
             obj([
-                ("code", Json::Number(code.to_string())),
+                ("code", Json::from(code)),
                 ("message", Json::String(message.into())),
             ]),
         ),
@@ -133,7 +133,11 @@ mod tests {
         };
         let text = content[0].get("text").and_then(Json::as_str).unwrap();
         assert_eq!(json::parse(text).unwrap(), payload);
-        assert!(tool_result(obj([("ok", Json::Bool(true))])).get("structuredContent").is_none());
+        assert!(
+            tool_result(obj([("ok", Json::Bool(true))]))
+                .get("structuredContent")
+                .is_none()
+        );
     }
 
     #[test]
@@ -147,24 +151,37 @@ mod tests {
         };
         for case in cases {
             let name = case.get("tool").and_then(Json::as_str).unwrap();
-            let tool = tools.iter()
+            let tool = tools
+                .iter()
                 .find(|tool| tool.get("name").and_then(Json::as_str) == Some(name))
                 .unwrap();
             let schema = tool.get("inputSchema").unwrap();
             let args = case.get("arguments").and_then(Json::as_object).unwrap();
             if case.get("metadata_only") == Some(&Json::Bool(true)) {
-                assert!(args.is_empty(), "{name}: metadata-only arguments must be empty");
-                assert_eq!(case.get("schema"), Some(schema), "{name}: metadata schema mismatch");
+                assert!(
+                    args.is_empty(),
+                    "{name}: metadata-only arguments must be empty"
+                );
+                assert_eq!(
+                    case.get("schema"),
+                    Some(schema),
+                    "{name}: metadata schema mismatch"
+                );
                 continue;
             }
             if let Some(Json::Array(required)) = schema.get("required") {
                 for field in required {
                     let field = field.as_str().unwrap();
-                    let value = args.get(field).unwrap_or_else(|| panic!("{name}: missing {field}"));
+                    let value = args
+                        .get(field)
+                        .unwrap_or_else(|| panic!("{name}: missing {field}"));
                     let property = schema.get("properties").and_then(|p| p.get(field)).unwrap();
                     match property.get("type").and_then(Json::as_str) {
-                        Some("string") => assert!(matches!(value, Json::String(s) if !s.is_empty()), "{name}.{field}"),
-                        Some("integer") => assert!(matches!(value, Json::Number(n) if n.parse::<i64>().is_ok()), "{name}.{field}"),
+                        Some("string") => assert!(
+                            matches!(value, Json::String(s) if !s.is_empty()),
+                            "{name}.{field}"
+                        ),
+                        Some("integer") => assert!(value.is_i64(), "{name}.{field}"),
                         other => panic!("{name}.{field}: unsupported required type {other:?}"),
                     }
                 }

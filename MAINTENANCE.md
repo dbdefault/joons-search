@@ -83,7 +83,7 @@ The five explicitly configured services reject whitespace-only values. The other
 
 | Context | Requirements and evidence |
 | --- | --- |
-| Build | [Cargo.toml](Cargo.toml) declares Rust edition 2024 and no external crate dependencies; use a Rust toolchain supporting that edition and Cargo. No minimum toolchain version is pinned there. |
+| Build | [Cargo.toml](Cargo.toml) declares Rust edition 2024, `serde_json` and `urlencoding`. Use Cargo with the committed lockfile. |
 | Transport | [src/main.rs](src/main.rs) uses newline-delimited stdio; reserve stdout for protocol. [src/http.rs](src/http.rs) supports direct HTTP only; Perq uses system curl for HTTPS. |
 | HTTP tools | Each selected upstream must already be reachable at its chosen endpoint; optional explicitly configured services are not presumed installed. Timeout is per HTTP socket operation, not a total wall-clock or CLI limit. |
 | CLI tools | The selected upstream executable and its own dependencies must already be available to the server process; `Command::new(...).output()` captures output and reports spawn errors. No shell is invoked by this wrapper. |

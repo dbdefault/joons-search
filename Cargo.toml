@@ -7,4 +7,5 @@ description = "JOONS 3.0 transparent pass-through MCP module for pure open-sourc
 repository = "https://github.com/dbdefault/joons-search"
 
 [dependencies]
-# Zero external dependencies: pure std HTTP/1.1 (internal network), CLI pass-through, and MCP stdio JSON-RPC.
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+urlencoding = "2"
