@@ -19,6 +19,11 @@
       "id": "search.guide"
     },
     {
+      "category": "Search/Offers",
+      "description": "Search Perq public offers via system curl; read-only.",
+      "id": "search.perq"
+    },
+    {
       "category": "Search/CN",
       "description": "Query Shanghai SearXNG (China IP), raw JSON.",
       "id": "search.searxng_cn"
@@ -46,7 +51,16 @@
     {
       "category": "Fetch/Extract",
       "description": "Scrape JS-heavy page via self-hosted Firecrawl. Requires FIRECRAWL_URL; unset is NOT_CONFIGURED.",
-      "id": "fetch.firecrawl"
+      "id": "fetch.firecrawl",
+      "metadata_only": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "url": {"type": "string", "description": "Target URL to scrape or crawl."},
+          "mode": {"type": "string", "description": "Endpoint mode: 'scrape' (default) or 'crawl'."}
+        },
+        "required": ["url"]
+      }
     },
     {
       "category": "Fetch/Extract",
@@ -56,7 +70,16 @@
     {
       "category": "Fetch/Crawl",
       "description": "Crawl dynamic pages via self-hosted Crawl4AI. Requires CRAWL4AI_URL; unset is NOT_CONFIGURED.",
-      "id": "fetch.crawl4ai"
+      "id": "fetch.crawl4ai",
+      "metadata_only": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "url": {"type": "string", "description": "Target URL to crawl."},
+          "endpoint": {"type": "string", "description": "Optional API path (default '/crawl')."}
+        },
+        "required": ["url"]
+      }
     },
     {
       "category": "Fetch/Extract",
@@ -78,21 +101,20 @@
         "properties": {
           "path": {
             "type": "string",
-            "description": "API path"
+            "description": "API path starting with '/' (passed verbatim to WECHAT_API_URL)."
           },
           "method": {
             "type": "string",
-            "description": "HTTP method"
+            "description": "Optional HTTP method: GET (default) or POST."
           },
           "body": {
             "type": "string",
-            "description": "Raw JSON body"
+            "description": "Optional raw JSON request body for POST."
           }
         },
         "required": [
           "path"
-        ],
-        "additionalProperties": false
+        ]
       }
     },
     {
@@ -105,21 +127,20 @@
         "properties": {
           "path": {
             "type": "string",
-            "description": "API path"
+            "description": "API path starting with '/', e.g. '/api/v1/watch'."
           },
           "method": {
             "type": "string",
-            "description": "HTTP method"
+            "description": "Optional HTTP method: GET (default) or POST."
           },
           "body": {
             "type": "string",
-            "description": "Raw JSON body"
+            "description": "Optional raw JSON payload for POST."
           }
         },
         "required": [
           "path"
-        ],
-        "additionalProperties": false
+        ]
       }
     },
     {
@@ -132,17 +153,16 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "add, list, or status"
+            "description": "CLI action: 'add' (default), 'list', or 'status'."
           },
           "url": {
             "type": "string",
-            "description": "Target URL for add"
+            "description": "Target URL when action is 'add'."
           }
         },
         "required": [
           "action"
-        ],
-        "additionalProperties": false
+        ]
       }
     },
     {
@@ -160,17 +180,16 @@
         "properties": {
           "method": {
             "type": "string",
-            "description": "aria2 RPC method"
+            "description": "aria2 JSON-RPC method, e.g. 'aria2.addUri', 'aria2.getGlobalStat', 'aria2.tellActive'."
           },
           "params_json": {
             "type": "string",
-            "description": "Raw JSON params array"
+            "description": "Optional raw JSON array string for RPC params (default '[]')."
           }
         },
         "required": [
           "method"
-        ],
-        "additionalProperties": false
+        ]
       }
     },
     {
@@ -183,17 +202,16 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "Gallery URL"
+            "description": "Target gallery URL."
           },
           "mode": {
             "type": "string",
-            "description": "dump_json or download"
+            "description": "Mode: 'dump_json' (default, --dump-json) or 'download'."
           }
         },
         "required": [
           "url"
-        ],
-        "additionalProperties": false
+        ]
       }
     }
   ],

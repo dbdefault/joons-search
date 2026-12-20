@@ -9,12 +9,14 @@ JOONS 3.0 transparent pass-through MCP module (`edition = "2024"`, MIT, zero ext
 - **Zero custom judgment in code**: No ranking, filtering, deduplication, merging, query rewriting, summarization, retries, or automatic failover. Routing judgment belongs to the AI, guided by the `search.guide` manual (docs/routing.md): check measured exits with joons-check, choose china/global engine, judge the result, re-route on failure.
 - **One tool per upstream program**: AI clients choose the exact upstream tool and region explicitly.
 - **No silent degradation**: HTTP status codes, raw JSON bodies (including SearXNG `unresponsive_engines`), CLI exit codes, `stdout`, and `stderr` are returned verbatim.
-- **Internal network only**: All self-hosted services bind to `127.0.0.1` or private internal Docker/Tailscale networks.
+- **Network boundaries**: Self-hosted services bind to `127.0.0.1` or private internal Docker/Tailscale networks. `search.perq` explicitly calls Perq's public HTTPS API.
 
-## Tools (17)
+## Tools (18)
 
 | Tool | Upstream Program | Phase | Default Endpoint / Binary Env |
 | --- | --- | --- | --- |
+| `search.guide` | Embedded routing guide | 1 | `docs/routing.md` |
+| `search.perq` | Perq public offers search | — | System `curl`; fixed `https://perq.sh/api/search` |
 | `search.searxng_cn` | SearXNG (Shanghai, China IP) | 1 | `SEARXNG_CN_URL` (`http://127.0.0.1:8080`) |
 | `search.searxng_global` | SearXNG (Seattle / Frankfurt) | 1 | `SEARXNG_GLOBAL_SEATTLE_URL` (`:8081`), `SEARXNG_GLOBAL_FRANKFURT_URL` (`:8082`) |
 | `fetch.trafilatura` | Trafilatura CLI (Apache-2.0) | 1 | `TRAFILATURA_BIN` (`trafilatura`) |
@@ -33,6 +35,8 @@ JOONS 3.0 transparent pass-through MCP module (`edition = "2024"`, MIT, zero ext
 | `download.gallery_dl` | gallery-dl | 2 | `GALLERY_DL_BIN` (`gallery-dl`) |
 
 ## Honest upstream status
+
+`search.perq` maps only to Perq's public search API, not its MCP pack, trend, change, signup or claim functions. `q` is a required string with at least one character; it is passed without trimming, so whitespace-only strings are accepted. Example arguments: `{"q":"GPU","limit":1,"category":"cloud-gpu"}`. It sends the query to Perq; do not include credentials or personal information. The result preserves the HTTP body, status, curl exit code and stderr. It requires system curl on Windows or Linux and does not retry or follow redirects.
 
 Self-hosted services that may not be installed (OpenSERP, Firecrawl, Jina Reader, Crawl4AI, RSSHub) have **no guessed default address**. Set the env var in the module configuration when the service is actually installed; unset returns `ok:false`, `configured:false`, `error_code:"NOT_CONFIGURED"` with the suggested address. A configured address that refuses connection returns `error_code:"CONNECTION_FAILED"` instead, and a non-2xx upstream reply returns `UPSTREAM_HTTP_ERROR` with the raw body. There is no public `r.jina.ai` fallback: Jina is self-hosted only, on host port 8083 (container 8081); host 8081 is the Seattle SearXNG instance.
 

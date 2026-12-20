@@ -6,8 +6,10 @@
   "profile": "read-only-search-passthrough",
   "license": "MIT",
   "description": "Transparent pass-through MCP module wrapping upstream open-source search, fetch, feed, watch, archive, and download tools without custom ranking, filtering, merging, or auto-failover.",
-  "tool_count": 16,
+  "tool_count": 18,
   "tools": [
+    "search.guide",
+    "search.perq",
     "search.searxng_cn",
     "search.searxng_global",
     "search.openserp",

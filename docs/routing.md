@@ -41,6 +41,11 @@ another host after a failure, and say that you moved.
 
 ## 3. Search order
 
+For public AI credit and offer discovery, choose `search.perq` explicitly,
+for example `{"q":"GPU","limit":1}`. It only searches Perq offers; it
+does not expose Perq pack, trend, change, signup or claim operations.
+Queries are sent to Perq, so do not include credentials or personal data.
+
 China query:
 1. `search.searxng_cn`
 2. `search.openserp` engine=baidu
