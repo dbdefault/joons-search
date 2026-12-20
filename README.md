@@ -1,4 +1,4 @@
-# joons-search
+# JOONS Search 261220
 
 [Maintainer guide and quick recovery](MAINTENANCE.md) — start here for tool contracts, configuration, diagnosis, and safe verification.
 
@@ -6,7 +6,7 @@ JOONS 3.0 transparent pass-through MCP module (`edition = "2024"`, MIT, `serde_j
 
 ## Design Principles
 
-- **Zero custom judgment in code**: No ranking, filtering, deduplication, merging, query rewriting, summarization, retries, or automatic failover. Routing judgment belongs to the AI, guided by the `search.guide` manual (docs/routing.md): check measured exits with joons-check, choose china/global engine, judge the result, re-route on failure.
+- **Zero custom judgment in code**: No ranking, filtering, deduplication, merging, query rewriting, summarization, retries, or automatic failover. The [search.guide manual](docs/routing.md) describes capabilities, not a priority list. The calling AI chooses the engine or URL extractor, judges relevance and source credibility, and decides whether to cross-check. No SearXNG call is required before another tool.
 - **One tool per upstream program**: AI clients choose the exact upstream tool and region explicitly.
 - **No silent degradation**: HTTP status codes, raw JSON bodies (including SearXNG `unresponsive_engines`), CLI exit codes, `stdout`, and `stderr` are returned verbatim.
 - **Network boundaries**: Self-hosted services bind to `127.0.0.1` or private internal Docker/Tailscale networks. `search.perq` explicitly calls Perq's public HTTPS API.
