@@ -9,3 +9,4 @@ repository = "https://github.com/dbdefault/joons-search"
 [dependencies]
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 urlencoding = "2"
+url = "2"

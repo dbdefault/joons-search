@@ -1,11 +1,9 @@
-//! Transparent pass-through tool definitions and dispatchers, plus one
-//! read-only routing guide. Code does not auto-switch: the AI reads
-//! `search.guide`, checks exits with joons-check, chooses an engine,
-//! judges the result, and re-routes itself. No ranking, filtering,
-//! merging, or hidden retries in code.
+//! Explicit engines stay single-shot; fetch.extract and search.web route by exit.
 
+use serde_json::json;
 use std::env;
-use std::process::Command;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use crate::http;
@@ -15,12 +13,14 @@ pub fn list_tools() -> Json {
     Json::Array(vec![
         tool_def(
             "search.guide",
-            "Search and URL extraction capabilities, not a priority list. No mandatory first engine. The calling AI chooses tools, evaluates sources and decides whether to cross-check. Check exits with check.ip fleet; report host, exit, engine and elapsed time. No automatic switching.",
+            "Use fetch.extract for known URLs (Shanghai first for China) and search.web for routed SearXNG. Read measured exits and attempts; named engines stay single-shot.",
             obj([
                 ("type", Json::String("object".into())),
                 ("properties", obj([])),
             ]),
         ),
+        route_tool(false),
+        route_tool(true),
         tool_def(
             "search.perq",
             "Search Perq's public offers API using system curl. Read-only; no claims, signup, credentials, or arbitrary URLs. Returns the raw upstream body and HTTP status.",
@@ -48,7 +48,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "search.searxng_cn",
-            "Query Shanghai SearXNG for Chinese domestic sources (Baidu, Sogou, Quark/Shenma, 360search). Returns raw JSON, result_count and partial:true for unresponsive engines. Zero results with failed engines is ok:false. No automatic switching.",
+            "Query Shanghai SearXNG for Chinese domestic sources (Baidu, Sogou, Quark/Shenma, 360search). Returns raw JSON, result_count and partial:true for unresponsive engines. Zero results with failed engines is ok:false. Single region; use search.web for automatic fallback.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -84,7 +84,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "search.searxng_global",
-            "Query Seattle or Frankfurt SearXNG for international sources (Google, Bing, DuckDuckGo). Returns raw JSON, result_count and partial:true for unresponsive engines. Zero results with failed engines is ok:false. No automatic switching.",
+            "Query Seattle or Frankfurt SearXNG for international sources (Google, Bing, DuckDuckGo). Returns raw JSON, result_count and partial:true for unresponsive engines. Zero results with failed engines is ok:false. Single region; use search.web for automatic fallback.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -462,6 +462,9 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
                 Json::String(include_str!("../docs/routing.md").into()),
             ),
         ])),
+        "fetch.extract" | "search.web" => routed(name, args, |host, engine, remaining| {
+            dispatch_route(host, engine, args, timeout.min(remaining))
+        }),
         "search.perq" => call_perq(args, timeout, "curl"),
         "search.searxng_cn" => {
             let base =
@@ -746,6 +749,424 @@ pub fn call_tool(name: &str, args: &Json) -> Result<Json, String> {
             cli_result("gallery-dl", &bin, &cmd_args)
         }
         other => Err(format!("unknown tool: {other}")),
+    }
+}
+
+fn route_tool(search: bool) -> Json {
+    let (name, key, desc) = if search {
+        (
+            "search.web",
+            "query",
+            "Routed SearXNG search. Set target_region=china for Chinese sources. Checks status and exit before each attempt; never merges results.",
+        )
+    } else {
+        (
+            "fetch.extract",
+            "url",
+            "Preferred public article extractor. WeChat and Chinese domains go to Shanghai's checked direct worker first. Includes attempted hosts, exits, times and fallback reasons.",
+        )
+    };
+    let mut schema = json!({
+        "type":"object", "required":[key], "additionalProperties":false,
+        "properties":{
+            (key):{"type":"string","minLength":1},
+            "target_region":{"type":"string","enum":["auto","china","global"]},
+            "route":{"type":"string","enum":["auto","cn_shanghai","shanghai","seattle","frankfurt"]},
+            "egress_require":{"type":"string","enum":["auto","cn_direct","global"]},
+            "fallback":{"type":"string","enum":["allow","deny"]}
+        }
+    });
+    if search {
+        schema["properties"]["min_results"] = json!({"type":"integer","minimum":1});
+    }
+    tool_def(name, desc, schema)
+}
+
+fn china_domain(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    [
+        "cn",
+        "xn--fiqs8s",
+        "qq.com",
+        "weixin.com",
+        "wechat.com",
+        "baidu.com",
+        "sogou.com",
+        "360.com",
+        "so.com",
+        "163.com",
+        "sohu.com",
+        "sina.com",
+        "weibo.com",
+        "zhihu.com",
+        "bilibili.com",
+        "taobao.com",
+        "jd.com",
+        "xinhuanet.com",
+        "chinanews.com",
+        "thepaper.cn",
+        "toutiao.com",
+        "ifeng.com",
+        "cctv.com",
+        "caixin.com",
+        "yicai.com",
+        "guancha.cn",
+    ]
+    .iter()
+    .any(|suffix| host == *suffix || host.strip_suffix(suffix).is_some_and(|p| p.ends_with('.')))
+}
+
+fn routed(
+    name: &str,
+    args: &Json,
+    mut dispatch: impl FnMut(&'static str, &'static str, u64) -> Json,
+) -> Result<Json, String> {
+    let search = name == "search.web";
+    let schema = route_tool(search);
+    let fields = &schema["inputSchema"]["properties"];
+    for (key, value) in args.as_object().ok_or("expected arguments")? {
+        if fields.get(key).is_none()
+            || fields[key]["enum"]
+                .as_array()
+                .is_some_and(|v| !v.contains(value))
+        {
+            return Err(format!("invalid routing argument: {key}"));
+        }
+    }
+    let minimum = match args.get("min_results") {
+        None => 1,
+        Some(n) => n.as_u64().filter(|v| *v > 0).ok_or("invalid min_results")?,
+    };
+    let china = if search {
+        let q = req_str(args, "query")?;
+        if q.trim().is_empty() {
+            return Err("empty query".into());
+        }
+        q.split_whitespace().any(|part| {
+            let site = part.strip_prefix("site:").map(|h| format!("https://{h}"));
+            url::Url::parse(site.as_deref().unwrap_or(part))
+                .ok()
+                .is_some_and(|u| u.domain().is_some_and(china_domain))
+        })
+    } else {
+        let u = url::Url::parse(req_str(args, "url")?).map_err(|_| "invalid URL")?;
+        if !matches!(u.scheme(), "http" | "https")
+            || !u.username().is_empty()
+            || u.password().is_some()
+            || u.port().is_some()
+            || u.domain()
+                .is_none_or(|h| !h.contains('.') || h.ends_with(".localhost"))
+        {
+            return Err(
+                "expected a public HTTP(S) domain without credentials or a custom port".into(),
+            );
+        }
+        china_domain(u.domain().unwrap())
+    };
+    let route = args["route"].as_str().unwrap_or("auto");
+    let exit = args["egress_require"].as_str().unwrap_or("auto");
+    let region = args["target_region"].as_str().unwrap_or("auto");
+    let prefer_cn = region == "china" || (region == "auto" && china);
+    let first = match route {
+        "cn_shanghai" | "shanghai" => "shanghai",
+        "frankfurt" => "frankfurt",
+        "seattle" => "seattle",
+        _ if exit == "cn_direct" || (exit == "auto" && prefer_cn) => "shanghai",
+        _ => "seattle",
+    };
+    if (exit == "cn_direct" && first != "shanghai") || (exit == "global" && first == "shanghai") {
+        return Err("route conflicts with egress_require".into());
+    }
+    if search && exit == "cn_direct" {
+        return Err(
+            "SearXNG cannot attest a direct connection; cn_direct requires fetch.extract".into(),
+        );
+    }
+    let deny = args["fallback"] == "deny" || exit == "cn_direct";
+    let mut hosts = vec![first];
+    if !deny {
+        for host in ["seattle", "frankfurt"] {
+            if host != first {
+                hosts.push(host);
+            }
+        }
+    }
+    let start = Instant::now();
+    let mut attempts = Vec::new();
+    let mut selected = Json::Null;
+    let total = hosts.len();
+    for (index, host) in hosts.into_iter().enumerate() {
+        let remaining = 45_u64.saturating_sub(start.elapsed().as_secs());
+        if remaining == 0 {
+            break;
+        }
+        let begin = Instant::now();
+        let engine = if search {
+            "searxng"
+        } else if index == 1 {
+            "trafilatura"
+        } else {
+            "direct_extract"
+        };
+        let mut output = dispatch(host, engine, remaining.div_ceil((total - index) as u64));
+        if output["engine"].is_null() {
+            output["engine"] = json!(engine);
+        }
+        let ok = output["ok"] == true;
+        let count = output["result_count"].as_u64().unwrap_or(0);
+        let short = search && ok && count < minimum;
+        let partial = short || output["partial"] == true;
+        let code = if short {
+            json!("INSUFFICIENT_RESULTS")
+        } else if partial && ok {
+            json!("PARTIAL")
+        } else {
+            output["error_code"].clone()
+        };
+        let complete = ok && !partial;
+        let attempt = json!({
+            "requested_host":host,"actual_host":output["actual_host"],"exit":output["exit"],
+            "status":output["status"],"engine":output["engine"],"error_code":code,
+            "result_count":output["result_count"],"body_status":output["body_status"],
+            "worker_egress":output["worker_egress"],"detail":output["detail"],
+            "elapsed_ms":begin.elapsed().as_millis(),"ok":ok,"partial":partial,
+            "fallback":!attempts.is_empty(),"attempt":attempts.len()+1
+        });
+        attempts.push(attempt);
+        if complete
+            || selected["ok"] != true
+            || (search && ok && count > 0 && selected["result_count"] == 0)
+        {
+            output["partial"] = json!(partial);
+            selected = output;
+        }
+        if complete
+            || matches!(
+                code.as_str(),
+                Some(
+                    "LOGIN"
+                        | "LOGIN_REQUIRED"
+                        | "CAPTCHA"
+                        | "PAYWALL"
+                        | "BLOCKED_URL"
+                        | "BUDGET_REST"
+                )
+            )
+        {
+            break;
+        }
+    }
+    selected["requested_route"] = json!(route);
+    selected["target_region"] = json!(if first == "shanghai" {
+        "china"
+    } else {
+        "global"
+    });
+    selected["fallback_used"] = json!(attempts.len() > 1);
+    selected["attempts"] = Json::Array(attempts);
+    selected["elapsed_ms"] = json!(start.elapsed().as_millis());
+    Ok(selected)
+}
+
+fn dispatch_route(host: &str, engine: &str, args: &Json, seconds: u64) -> Json {
+    let search = engine == "searxng";
+    let cn = host == "shanghai";
+    let (key, alias) = match host {
+        "shanghai" => ("JOONS_SHANGHAI_SSH", "aliyun-sh"),
+        "seattle" => ("JOONS_SEATTLE_SSH", "contabo-us"),
+        "frankfurt" => ("JOONS_FRANKFURT_SSH", "prepaid-fra"),
+        _ => unreachable!(),
+    };
+    let mut report = json!({"engine":engine});
+    let started = Instant::now();
+    let mut command = "joons-check local --json && joons-check ip --json".to_owned();
+    if engine == "trafilatura" {
+        command.push_str(
+            r#" && exec node --input-type=module -e '
+import {fetchText} from "/opt/joons-search/node/src/core/http.mjs";
+import {externalForwardBlock} from "/opt/joons-search/node/src/core/netpolicy.mjs";
+import {spawnSync} from "node:child_process";
+import {createInterface} from "node:readline";
+for await (const line of createInterface({input:process.stdin})) {
+    const {url,timeoutMs}=JSON.parse(line);
+    const page=externalForwardBlock(url) ? {reason:"BLOCKED_URL"} :
+        await fetchText(url,{publicOnly:true,retries:0,timeoutMs});
+    if (!page.ok) console.log(JSON.stringify({ok:false,error_code:page.reason || "FETCH_FAILED"}));
+    else {
+        const r=spawnSync("trafilatura",["--markdown"],{input:page.text,encoding:"utf8"});
+        console.log(JSON.stringify(r.status===0 ? {ok:true,raw_body:r.stdout} :
+            {ok:false,error_code:"EXTRACT_FAILED"}));
+    }
+    break;
+}
+'"#,
+        );
+    } else if !search {
+        let profile = if cn { "JS_EGRESS_ID=cn_shanghai" } else { "" };
+        command.push_str(&format!(" && exec env JS_LOCAL=off {profile} node --max-old-space-size=200 /opt/joons-search/node/src/remote/node-stdio.mjs"));
+    }
+    let command = format!(
+        "timeout {}s sh -c '{}'",
+        seconds.max(1),
+        command.replace('\'', "'\\''")
+    );
+    let mut cmd = if env::var("JOONS_SEARCH_LOCAL_HOST").as_deref() == Ok(host) {
+        let mut c = Command::new("sh");
+        c.args(["-c", &command]);
+        c
+    } else {
+        let mut c = Command::new("ssh");
+        c.args([
+            "-T",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ConnectTimeout=5",
+            "-o",
+            "ServerAliveInterval=5",
+            "-o",
+            "ServerAliveCountMax=2",
+            "--",
+            &env::var(key).unwrap_or_else(|_| alias.into()),
+            &command,
+        ]);
+        c
+    };
+    let Ok(mut child) = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        report["ok"] = json!(false);
+        report["error_code"] = json!("RUNNER_UNAVAILABLE");
+        return report;
+    };
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut next = || -> Result<Json, &'static str> {
+        let line = lines
+            .next()
+            .ok_or("NO_RESPONSE")?
+            .map_err(|_| "TRANSPORT_ERROR")?;
+        json::parse(&line).map_err(|_| "INVALID_RESPONSE")
+    };
+    let response = (|| -> Result<Json, &'static str> {
+        let status = next()?;
+        report["status"] = status["results"][0]["state"].clone();
+        if report["status"] != "ok" {
+            return Err("STATUS_UNAVAILABLE");
+        }
+        let ip = next().map_err(|_| "IP_CHECK_FAILED")?;
+        let ip = &ip["results"][0];
+        report["exit"] = json!({"state":ip["state"],"country":ip["country_code"],"zone":ip["zone"],"ip":ip["public_ip"],"error":ip["error"]});
+        if ip["state"] != "ok"
+            || ip["public_ip"].as_str().is_none()
+            || ip["zone"] != if cn { "china" } else { "global" }
+            || ip["country_code"]
+                .as_str()
+                .is_none_or(|c| c.is_empty() || (c == "CN") != cn)
+        {
+            return Err("EGRESS_UNVERIFIED");
+        }
+        let remaining = seconds.saturating_sub(started.elapsed().as_secs());
+        if remaining == 0 {
+            return Err("TIMEOUT");
+        }
+        if search {
+            let base = env::var(match host {
+                "shanghai" => "SEARXNG_CN_URL",
+                "seattle" => "SEARXNG_GLOBAL_SEATTLE_URL",
+                _ => "SEARXNG_GLOBAL_FRANKFURT_URL",
+            })
+            .map_err(|_| "NOT_CONFIGURED")?;
+            let out = call_searxng(&base, &format!("searxng:{host}"), args, remaining)
+                .map_err(|_| "SEARCH_FAILED")?;
+            if out.get("http_status").is_some() {
+                report["actual_host"] = json!(host);
+            }
+            return Ok(out);
+        }
+        if engine == "trafilatura" {
+            let request = json!({"url":args["url"],"timeoutMs":remaining*1000});
+            writeln!(child.stdin.as_mut().unwrap(), "{request}").map_err(|_| "TRANSPORT_ERROR")?;
+            drop(child.stdin.take());
+            let out = next()?;
+            report["actual_host"] = json!(host);
+            return expect_body(out).map_err(|_| "EXTRACT_FAILED");
+        }
+        let ready = next()?;
+        if ready["ready"] != true || ready["extract_options"] != 1 {
+            return Err("REMOTE_EXTRACT_UNSUPPORTED");
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "CLOCK_ERROR")?;
+        let id = format!("extract-{}-{}", std::process::id(), now.as_nanos());
+        let request = json!({"id":id,"adapter":if cn {"cn_direct:direct_extract_once"} else {"direct_extract"},
+            "remainingMs":remaining*1000,"args":{"urls":[args["url"]],"full":true}});
+        writeln!(child.stdin.as_mut().unwrap(), "{request}").map_err(|_| "TRANSPORT_ERROR")?;
+        let reply = next()?;
+        if reply["id"] != id {
+            return Err("INVALID_RESPONSE");
+        }
+        let r = &reply["result"];
+        report["worker_egress"] = r["egress"].clone();
+        if r["ok"] != true {
+            return Ok(
+                json!({"ok":false,"error_code":r["reason"].as_str().unwrap_or("EXTRACT_FAILED"),"detail":r["egress_reason"]}),
+            );
+        }
+        if cn && (r["egress"]["country"] != "CN" || r["egress"]["connection"] != "DIRECT") {
+            return Err("EGRESS_UNVERIFIED");
+        }
+        let row = &r["row"];
+        if row["via"].is_string() {
+            report["engine"] = row["via"].clone();
+        }
+        if r["source_pc"].is_string() {
+            report["actual_host"] = json!(host);
+        }
+        let mut out = json!({"ok":row["ok"]==true,"raw_body":row["text"],"title":row["title"],
+            "body_status":row["body_status"],"source_pc":r["source_pc"],"http_trace":row["http_trace"],
+            "url":row["url"],"final_url":row["final_url"],"author":row["author"],
+            "published_at":row["published_at"],"returned_chars":row["returned_chars"],
+            "partial":row["source_truncated"]==true || row["truncated"]==true || row["body_verified"]==false
+                || row["body_status"].as_str().is_some_and(|v|v.eq_ignore_ascii_case("partial"))});
+        if out["ok"] != true {
+            out["error_code"] = json!(row["reason"].as_str().unwrap_or("EXTRACT_FAILED"));
+        }
+        expect_body(out).map_err(|_| "EXTRACT_FAILED")
+    })();
+    drop(child.stdin.take());
+    if response.is_err() && !matches!(response, Err("NO_RESPONSE" | "IP_CHECK_FAILED")) {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    match response {
+        Ok(Json::Object(out)) => {
+            report.as_object_mut().unwrap().extend(out);
+            report
+        }
+        Ok(_) => unreachable!(),
+        Err(reason) => {
+            let exit_code = status.ok().and_then(|s| s.code());
+            report["ok"] = json!(false);
+            report["exit_code"] = json!(exit_code);
+            report["error_code"] = json!(if exit_code == Some(124)
+                || started.elapsed().as_secs() >= seconds
+            {
+                "TIMEOUT"
+            } else if exit_code == Some(255) {
+                "SSH_FAILED"
+            } else if exit_code == Some(126) {
+                "COMMAND_NOT_EXECUTABLE"
+            } else {
+                reason
+            });
+            report
+        }
     }
 }
 
@@ -1161,6 +1582,99 @@ mod tests {
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn routed_fetch_respects_origin_and_fixed_exit() {
+        let mut a = serde_json::json!({"url":"https://mp.weixin.qq.com/s/article"});
+        let mut seen = Vec::new();
+        let out = routed("fetch.extract", &a, |host, _, _| {
+            seen.push(host);
+            if host == "shanghai" {
+                serde_json::json!({"ok":false,"error_code":"TIMEOUT"})
+            } else {
+                serde_json::json!({"ok":true,"raw_body":"article"})
+            }
+        })
+        .unwrap();
+        assert_eq!(seen, ["shanghai", "seattle"]);
+        assert_eq!(out["attempts"][0]["error_code"], "TIMEOUT");
+        assert_eq!(out["fallback_used"], true);
+        for (key, value) in [("egress_require", "cn_direct"), ("fallback", "deny")] {
+            a[key] = s(value);
+            let out = routed("fetch.extract", &a, |host, _, _| {
+                assert_eq!(host, "shanghai");
+                serde_json::json!({"ok":false,"error_code":"EGRESS_UNVERIFIED"})
+            })
+            .unwrap();
+            assert_eq!(out["attempts"].as_array().unwrap().len(), 1);
+            a.as_object_mut().unwrap().remove(key);
+        }
+        for (url, expected) in [
+            ("https://news.qq.com/a", "shanghai"),
+            ("https://www.news.cn/", "shanghai"),
+            ("https://mp.weixin.qq.com.example.org/?qq.com", "seattle"),
+        ] {
+            a["url"] = s(url);
+            let out = routed("fetch.extract", &a, |host, _, _| {
+                assert_eq!(host, expected);
+                serde_json::json!({"ok":true,"raw_body":"article"})
+            })
+            .unwrap();
+            assert_eq!(out["fallback_used"], false);
+        }
+    }
+
+    #[test]
+    fn routed_fetch_changes_engine_after_first_failure() {
+        let args = serde_json::json!({"url":"https://example.org/"});
+        let out = routed("fetch.extract", &args, |host, engine, seconds| {
+            if host == "seattle" {
+                assert!(seconds < 45);
+                serde_json::json!({"ok":false,"error_code":"TIMEOUT"})
+            } else {
+                assert_eq!(engine, "trafilatura");
+                serde_json::json!({"ok":true,"raw_body":"alternate article"})
+            }
+        })
+        .unwrap();
+        assert_eq!(out["attempts"][1]["requested_host"], "frankfurt");
+        assert_eq!(out["attempts"][1]["engine"], "trafilatura");
+        assert_eq!(out["raw_body"], "alternate article");
+    }
+
+    #[test]
+    fn routed_search_preserves_partial_on_failure() {
+        let args = serde_json::json!({"query":"site:qq.com example","min_results":3});
+        let out = routed("search.web", &args, |host, _, _| {
+            if host == "shanghai" {
+                serde_json::json!({"ok":true,"result_count":1,"raw_body":"one"})
+            } else {
+                serde_json::json!({"ok":false,"error_code":"TIMEOUT"})
+            }
+        })
+        .unwrap();
+        assert_eq!(out["raw_body"], "one");
+        assert_eq!(out["partial"], true);
+        assert_eq!(out["attempts"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn routed_search_does_not_keep_empty_over_usable_partial() {
+        let args = json!({"query":"site:qq.com example","min_results":3});
+        let out = routed("search.web", &args, |host, _, _| match host {
+            "shanghai" => json!({"ok":true,"result_count":0}),
+            "seattle" => json!({"ok":true,"result_count":2}),
+            _ => json!({"ok":false,"error_code":"TIMEOUT"}),
+        })
+        .unwrap();
+        assert_eq!(out["result_count"], 2);
+    }
+
+    #[test]
+    fn direct_exit_conflict_is_rejected_before_dispatch() {
+        let args = json!({"url":"https://mp.weixin.qq.com/s/example","route":"frankfurt","egress_require":"cn_direct"});
+        assert!(routed("fetch.extract", &args, |_, _, _| panic!("dispatched")).is_err());
+    }
 
     fn s(v: &str) -> Json {
         Json::String(v.into())

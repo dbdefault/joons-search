@@ -6,16 +6,18 @@ JOONS 3.0 transparent pass-through MCP module (`edition = "2024"`, MIT, `serde_j
 
 ## Design Principles
 
-- **Zero custom judgment in code**: No ranking, filtering, deduplication, merging, query rewriting, summarization, retries, or automatic failover. The [search.guide manual](docs/routing.md) describes capabilities, not a priority list. The calling AI chooses the engine or URL extractor, judges relevance and source credibility, and decides whether to cross-check. No SearXNG call is required before another tool.
+- **Regional routing**: Use `fetch.extract` for public URLs and `search.web` for keyword queries. [search.guide](docs/routing.md) documents Shanghai-first routing, measured exits, strict constraints and fallback. The caller judges relevance; results are not merged, ranked or rewritten.
 - **One tool per upstream program**: AI clients choose the exact upstream tool and region explicitly.
 - **No silent degradation**: HTTP status codes, raw JSON bodies (including SearXNG `unresponsive_engines`), CLI exit codes, `stdout`, and `stderr` are returned verbatim.
 - **Network boundaries**: Self-hosted services bind to `127.0.0.1` or private internal Docker/Tailscale networks. `search.perq` explicitly calls Perq's public HTTPS API.
 
-## Tools (18)
+## Tools (20)
 
 | Tool | Upstream Program | Phase | Default Endpoint / Binary Env |
 | --- | --- | --- | --- |
 | `search.guide` | Embedded routing guide | 1 | `docs/routing.md` |
+| `fetch.extract` | JOONS 2.0 direct extraction worker | — | `url`; optional `target_region`, `route`, `egress_require`, `fallback` |
+| `search.web` | Checked SearXNG endpoints | — | `query`; same routing options plus `min_results` |
 | `search.perq` | Perq public offers search | — | System `curl`; fixed `https://perq.sh/api/search` |
 | `search.searxng_cn` | SearXNG (Shanghai, China IP) | 1 | `SEARXNG_CN_URL` (`http://127.0.0.1:8080`) |
 | `search.searxng_global` | SearXNG (Seattle / Frankfurt) | 1 | `SEARXNG_GLOBAL_SEATTLE_URL` (`:8081`), `SEARXNG_GLOBAL_FRANKFURT_URL` (`:8082`) |

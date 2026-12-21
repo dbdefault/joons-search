@@ -1,5 +1,5 @@
 //! JOONS 3.0 `joons-search` MCP stdio server.
-//! Pass-through wrapper plus search.guide manual: no ranking, filtering, merging, or auto-failover in code; the AI routes per the guide.
+//! Named engines are pass-throughs. Routed calls keep per-attempt evidence.
 
 mod http;
 mod json;
@@ -190,18 +190,20 @@ mod tests {
     }
 
     #[test]
-    fn lists_all_18_tools_with_explicit_names() {
+    fn lists_all_20_tools_with_explicit_names() {
         let list = tools::list_tools();
         let Json::Array(items) = list else {
             panic!("tools list must be an array");
         };
-        assert_eq!(items.len(), 18);
+        assert_eq!(items.len(), 20);
         let names: Vec<&str> = items
             .iter()
             .filter_map(|t| t.get("name").and_then(Json::as_str))
             .collect();
         for expected in [
             "search.guide",
+            "fetch.extract",
+            "search.web",
             "search.perq",
             "search.searxng_cn",
             "search.searxng_global",

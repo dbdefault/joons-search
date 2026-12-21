@@ -1,14 +1,32 @@
 # JOONS Search routing guide (read this, then act)
 
-There is no mandatory first engine or extractor. The calling AI chooses
-one or more available tools for the question, not by their order here.
-Respect the user's explicit engine, host, region and privacy constraints.
-The module returns upstream results and execution status; it never
-scores, filters, deduplicates, re-ranks or automatically switches tools.
+For a public article call `fetch.extract` with `{"url":"https://mp.weixin.qq.com/s/..."}`.
+The parsed hostname, not the path or query, selects Shanghai first for WeChat,
+Chinese portals, news sites and .cn domains. Other URLs start in Seattle.
+Use `search.web` with `query` and `target_region:"china"` for Chinese searches;
+URLs and `site:` domains in the query can select China automatically.
+The AI chooses the region for ambiguous queries and assesses relevance.
+
+Both routed tools verify JOONS Check status and IP before dispatch.
+`route`: `auto`, `cn_shanghai` (or `shanghai`), `seattle`, `frankfurt`.
+`fallback:"deny"` pins the first route. `egress_require:"cn_direct"` requires
+Shanghai's direct-extraction proof; it never falls back to a relay or foreign
+exit. SearXNG cannot certify direct extraction. `egress_require:"global"`
+excludes China. Never loosen a user-specified constraint on retry.
+Eligible failures, empty or partial output and fewer than `min_results`
+(default 1) trigger the next distinct location, up to Shanghai → Seattle →
+Frankfurt. The first extraction uses the direct worker; the second uses
+Trafilatura on HTML fetched by the next host's public-only HTTP client.
+If a third location is eligible it uses its own direct worker. Each attempt
+receives a share of the remaining 45 seconds. Stop on an explicit CAPTCHA, login requirement, paywall or budget
+restriction. Keep the first usable partial result if later attempts fail.
+Inspect `attempts`, `actual_host`, `exit`, `engine`, `elapsed_ms`, `partial`
+and `fallback_used`. A failed IP probe is not proof that a host is down.
+Named upstream tools remain single-shot and never silently change engines.
 
 ## 1. Before the first search/fetch in a task: check the exits
 
-Call `check.ip` with `{"scope":"fleet"}` once. Remember the result for
+For named engines call `check.status` and `check.ip` with `{"scope":"fleet"}`. Remember the result for
 about 60 seconds of conversation; do not re-check before every call.
 Re-check only after a failure, a long pause, or a network change.
 
@@ -23,13 +41,13 @@ Known execution points (engines actually installed there):
 
 | Host | Exit to verify with check.ip | Engines |
 |---|---|---|
-| shanghai | china (CN) | `search.searxng_cn` |
-| seattle | global (measured country) | `search.searxng_global` region=seattle, `search.openserp`, all `fetch.*` |
-| frankfurt | global (DE) | `search.searxng_global` region=frankfurt |
+| shanghai | china (CN) | `fetch.extract` direct:wechat / direct, `search.searxng_cn` |
+| seattle | global (measured country) | `fetch.extract`, `search.searxng_global` region=seattle, `search.openserp`, named fetch engines |
+| frankfurt | global (measured country) | `fetch.extract`, `search.searxng_global` region=frankfurt |
 | brain / dskt / soul / laptop | measured zone only | no search engine installed; status/IP reference only |
 
-If check.ip fleet fails entirely, report that and choose a suitable
-available route. Exit latency is not search latency or a quality score.
+If fleet probes fail, use individual host checks and report missing
+evidence. Never infer the exit from the server name.
 
 ## 2. Decide china vs global from the request
 

@@ -15,8 +15,18 @@
   "tools": [
     {
       "category": "Search/Guide",
-      "description": "Search and extraction capabilities. The calling AI chooses tools and evaluates results; no mandatory first engine.",
+      "description": "Use fetch.extract for articles and search.web for regional search. Check exits, failed attempts and partial results.",
       "id": "search.guide"
+    },
+    {
+      "category": "Search/Fetch",
+      "description": "Extract a public URL with the existing direct worker. Chinese domains including WeChat prefer Shanghai.",
+      "id": "fetch.extract"
+    },
+    {
+      "category": "Search/Web",
+      "description": "Route SearXNG queries using measured exits and bounded fallback.",
+      "id": "search.web"
     },
     {
       "category": "Search/Offers",
