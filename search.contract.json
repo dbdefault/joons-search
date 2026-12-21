@@ -18,6 +18,32 @@
       }
     },
     {
+      "tool": "fetch.extract",
+      "arguments": {"url": "https://example.com/"},
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "probe", "tool"],
+        "properties": {
+          "ok": {"const": true},
+          "probe": {"const": true},
+          "tool": {"const": "fetch.extract"}
+        }
+      }
+    },
+    {
+      "tool": "search.web",
+      "arguments": {"query": "example"},
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "probe", "tool"],
+        "properties": {
+          "ok": {"const": true},
+          "probe": {"const": true},
+          "tool": {"const": "search.web"}
+        }
+      }
+    },
+    {
       "tool": "search.perq",
       "arguments": {"q": "GPU", "limit": 1},
       "output_schema": {
