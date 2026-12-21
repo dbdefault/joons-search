@@ -190,7 +190,7 @@ pub fn list_tools() -> Json {
         ),
         tool_def(
             "fetch.trafilatura",
-            "Purpose: Extract clean main-body Markdown from static HTML articles and docs using upstream Trafilatura CLI (Apache-2.0). No JS rendering. Empty extraction returns ok:false with empty:true and error_code EMPTY_OUTPUT. Access pages (WeChat environment-check, captcha, login) return ACCESS_RESTRICTED.",
+            "Purpose: Extract clean main-body Markdown from static HTML articles and docs using upstream Trafilatura CLI (Apache-2.0). No JS rendering. For public JS-rendered tables use fetch.jina and verify column boundaries. Empty extraction returns ok:false with empty:true and error_code EMPTY_OUTPUT. Access pages (WeChat environment-check, captcha, login) return ACCESS_RESTRICTED.",
             obj([
                 ("type", Json::String("object".into())),
                 (
@@ -757,7 +757,7 @@ fn route_tool(search: bool) -> Json {
         (
             "search.web",
             "query",
-            "Routed SearXNG search. Set target_region=china for Chinese sources. Checks status and exit before each attempt; never merges results.",
+            "Routed SearXNG search. Set target_region=china for Chinese sources. Each attempt reports unresponsive_engines. result_sources follows raw result order; publishedDate is the source publication date or null, not the market date. Never merges results.",
         )
     } else {
         (
@@ -795,6 +795,7 @@ fn china_domain(host: &str) -> bool {
         "360.com",
         "so.com",
         "163.com",
+        "100ppi.com",
         "sohu.com",
         "sina.com",
         "weibo.com",
@@ -924,7 +925,7 @@ fn routed(
             output["error_code"].clone()
         };
         let complete = ok && !partial;
-        let attempt = json!({
+        let mut attempt = json!({
             "requested_host":host,"actual_host":output["actual_host"],"exit":output["exit"],
             "status":output["status"],"engine":output["engine"],"error_code":code,
             "result_count":output["result_count"],"body_status":output["body_status"],
@@ -932,6 +933,9 @@ fn routed(
             "elapsed_ms":begin.elapsed().as_millis(),"ok":ok,"partial":partial,
             "fallback":!attempts.is_empty(),"attempt":attempts.len()+1
         });
+        if search {
+            attempt["unresponsive_engines"] = output["unresponsive_engines"].clone();
+        }
         attempts.push(attempt);
         if complete
             || selected["ok"] != true
@@ -1305,10 +1309,13 @@ fn annotate_searxng(mut payload: Json) -> Json {
         mark_empty(&mut payload, "raw_body", "EMPTY_RESPONSE");
         return payload;
     };
-    let result_count = match parsed.get("results") {
-        Some(Json::Array(items)) => items.len(),
-        _ => 0,
-    };
+    let results = parsed["results"].as_array().map_or(&[][..], Vec::as_slice);
+    let result_count = results.len();
+    let sources = results
+        .iter()
+        .map(|row| json!({"engine":row["engine"],"publishedDate":row["publishedDate"]}))
+        .collect();
+    set_field(&mut payload, "result_sources", Json::Array(sources));
     let unresponsive = parsed
         .get("unresponsive_engines")
         .cloned()
@@ -1396,10 +1403,11 @@ fn mark_access_restricted(payload: &mut Json, field: &str) {
         .to_lowercase();
     // Only short gate pages count; a long article that merely mentions
     // a marker word stays a success.
-    if body.chars().count() <= 4000
-        && ACCESS_MARKERS
-            .iter()
-            .any(|m| body.contains(&m.to_lowercase()))
+    if body.trim() == "生意社 - 大宗商品数据商，大宗商品价格行情"
+        || (body.chars().count() <= 4000
+            && ACCESS_MARKERS
+                .iter()
+                .any(|m| body.contains(&m.to_lowercase())))
     {
         set_field(payload, "ok", Json::Bool(false));
         set_field(payload, "access_restricted", Json::Bool(true));
@@ -1612,6 +1620,8 @@ mod tests {
         for (url, expected) in [
             ("https://news.qq.com/a", "shanghai"),
             ("https://www.news.cn/", "shanghai"),
+            ("https://futures.100ppi.com/show-12.html", "shanghai"),
+            ("https://not100ppi.com/", "seattle"),
             ("https://mp.weixin.qq.com.example.org/?qq.com", "seattle"),
         ] {
             a["url"] = s(url);
@@ -1945,6 +1955,29 @@ mod tests {
     }
 
     #[test]
+    fn routed_search_keeps_engine_failures_and_source_dates() {
+        let body = r#"{"results":[{"engine":"bing","publishedDate":"2026-12-18"},{"engine":"wiki"}],"unresponsive_engines":[]}"#;
+        let out = routed("search.web", &json!({"query":"oil"}), |host, _, _| {
+            annotate_searxng(searxng_payload(if host == "seattle" {
+                r#"{"results":[],"unresponsive_engines":[["google","access denied"]]}"#
+            } else {
+                body
+            }))
+        })
+        .unwrap();
+        assert_eq!(out["raw_body"], body);
+        assert_eq!(
+            out["result_sources"],
+            json!([{"engine":"bing","publishedDate":"2026-12-18"},{"engine":"wiki","publishedDate":null}])
+        );
+        assert_eq!(
+            out["attempts"][0]["unresponsive_engines"],
+            json!([["google", "access denied"]])
+        );
+        assert_eq!(out["attempts"][1]["unresponsive_engines"], json!([]));
+    }
+
+    #[test]
     fn searxng_zero_results_with_failed_engines_is_not_ok() {
         let res = annotate_searxng(searxng_payload(
             r#"{"results":[],"unresponsive_engines":[["baidu","parsing error"]]}"#,
@@ -1995,6 +2028,22 @@ mod tests {
             res.get("error_code").and_then(Json::as_str),
             Some("ACCESS_RESTRICTED")
         );
+    }
+
+    #[test]
+    fn title_only_100ppi_gate_fails_for_named_and_routed_extraction() {
+        let title = "生意社 - 大宗商品数据商，大宗商品价格行情";
+        let named =
+            expect_stdout(serde_json::json!({"ok":true,"stdout":format!("{title}\n")})).unwrap();
+        let routed = expect_body(serde_json::json!({"ok":true,"raw_body":title})).unwrap();
+        for result in [named, routed] {
+            assert_eq!(result["ok"], false);
+            assert_eq!(result["error_code"], "ACCESS_RESTRICTED");
+        }
+        let article = format!("{title}\n| Product | Price |\n| Oil | 70 |");
+        let result = expect_body(serde_json::json!({"ok":true,"raw_body":article})).unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["raw_body"], article);
     }
 
     #[test]
