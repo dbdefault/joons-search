@@ -92,6 +92,21 @@ pub(super) const PERQ_TYPES: &[&str] = &[
     "promo-code",
     "accelerator-perk",
 ];
+pub(super) const BOLTTORRENT_ACTIONS: &[&str] = &[
+    "status",
+    "list",
+    "add",
+    "pause",
+    "resume",
+    "delete",
+    "set_limits",
+    "preferences",
+    "set_save_path",
+    "rss_list",
+    "rss_add_feed",
+    "rss_remove",
+    "rss_rules",
+];
 pub(super) const ARIA2_METHODS: &[&str] = &[
     "aria2.addUri",
     "aria2.addTorrent",

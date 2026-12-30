@@ -6,7 +6,7 @@
   "profile": "read-only-search-passthrough",
   "license": "MIT",
   "description": "Regional search with validated destinations, direct upstream tools and article extraction.",
-  "tool_count": 27,
+  "tool_count": 28,
   "tools": [
     "search.guide",
     "fetch.extract",
@@ -34,6 +34,7 @@
     "archive.archivebox",
     "media.ytdlp",
     "download.aria2",
-    "download.gallery_dl"
+    "download.gallery_dl",
+    "download.bolttorrent"
   ]
 }

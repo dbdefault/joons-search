@@ -305,6 +305,24 @@
           "url"
         ]
       }
+    },
+    {
+      "category": "Download",
+      "description": "BoltTorrent qBittorrent-compatible WebAPI v2 control. Localhost-only by default; file deletion requires explicit approval.",
+      "id": "download.bolttorrent",
+      "metadata_only": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Allowed action: status, list, add, pause, resume, delete, set_limits, preferences, set_save_path, rss_list, rss_add_feed, rss_remove, rss_rules."
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
     }
   ],
   "transport": "stdio"

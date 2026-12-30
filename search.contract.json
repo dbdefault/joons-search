@@ -521,6 +521,75 @@
           "url"
         ]
       }
+    },
+    {
+      "tool": "download.bolttorrent",
+      "metadata_only": true,
+      "arguments": {},
+      "schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Allowed action: status, list, add, pause, resume, delete, set_limits, preferences, set_save_path, rss_list, rss_add_feed, rss_remove, rss_rules."
+          },
+          "urls": {
+            "type": "string",
+            "description": "Magnet URI or torrent URL(s) (newline-separated) for action='add'."
+          },
+          "torrent_path": {
+            "type": "string",
+            "description": "Local .torrent file path for action='add'."
+          },
+          "savepath": {
+            "type": "string",
+            "description": "Save directory for action='add' or action='set_save_path'."
+          },
+          "category": {
+            "type": "string",
+            "description": "Optional category for action='add' or action='list'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Optional state filter for action='list' (all, downloading, seeding, completed, paused, stopped, active, inactive)."
+          },
+          "hashes": {
+            "type": "string",
+            "description": "Torrent hash(es) separated by '|' (or 'all') for pause, resume, delete, or per-torrent set_limits."
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "For action='add': start paused (default true; disables auto-download/seeding)."
+          },
+          "delete_files": {
+            "type": "boolean",
+            "description": "For action='delete': also delete downloaded files on disk (default false). Requires approve_delete_files=true."
+          },
+          "approve_delete_files": {
+            "type": "boolean",
+            "description": "Explicit user approval required when delete_files=true."
+          },
+          "dl_limit": {
+            "type": "integer",
+            "description": "Download speed limit in bytes/sec (0 = unlimited) for action='set_limits'."
+          },
+          "up_limit": {
+            "type": "integer",
+            "description": "Upload speed limit in bytes/sec (0 = unlimited) for action='set_limits'."
+          },
+          "feed_url": {
+            "type": "string",
+            "description": "RSS feed URL for action='rss_add_feed'."
+          },
+          "feed_path": {
+            "type": "string",
+            "description": "RSS feed/folder path for action='rss_add_feed' or action='rss_remove'."
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
     }
   ]
 }

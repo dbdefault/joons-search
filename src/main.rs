@@ -292,7 +292,7 @@ mod tests {
         let Json::Array(items) = list else {
             panic!("tools list must be an array");
         };
-        assert_eq!(items.len(), 27);
+        assert_eq!(items.len(), 28);
         let names: Vec<&str> = items
             .iter()
             .filter_map(|t| t.get("name").and_then(Json::as_str))
@@ -325,6 +325,7 @@ mod tests {
             "media.ytdlp",
             "download.aria2",
             "download.gallery_dl",
+            "download.bolttorrent",
         ] {
             assert!(names.contains(&expected), "missing tool: {expected}");
         }

@@ -525,6 +525,36 @@ pub fn list_tools() -> Json {
                 ("required", Json::Array(vec![Json::String("url".into())])),
             ]),
         ),
+        tool_def(
+            "download.bolttorrent",
+            "Purpose: Control a local BoltTorrent instance through its qBittorrent-compatible WebAPI v2 (/api/v2/). Supports status, list, add (magnet/torrent, paused by default so auto-download and seeding stay off unless paused=false), pause, resume, delete (task removal only by default; delete_files=true requires approve_delete_files=true), set_limits, preferences, set_save_path, and RSS management (rss_list, rss_add_feed, rss_remove, rss_rules). Requires BOLTTORRENT_URL on the executing host (loopback only unless BOLTTORRENT_ALLOW_REMOTE=1); unset returns NOT_CONFIGURED without fallback to another PC. Difference: handles BitTorrent downloads rather than direct HTTP/FTP transfers (aria2), media streams (yt-dlp), or image galleries (gallery-dl).",
+            obj([
+                ("type", Json::String("object".into())),
+                (
+                    "properties",
+                    obj([
+                        (
+                            "action",
+                            str_prop("Allowed action: status, list, add, pause, resume, delete, set_limits, preferences, set_save_path, rss_list, rss_add_feed, rss_remove, rss_rules."),
+                        ),
+                        ("urls", str_prop("Magnet URI or torrent URL(s) (newline-separated) for action='add'.")),
+                        ("torrent_path", str_prop("Local .torrent file path for action='add'.")),
+                        ("savepath", str_prop("Save directory for action='add' or action='set_save_path'.")),
+                        ("category", str_prop("Optional category for action='add' or action='list'.")),
+                        ("filter", str_prop("Optional state filter for action='list' (all, downloading, seeding, completed, paused, stopped, active, inactive).")),
+                        ("hashes", str_prop("Torrent hash(es) separated by '|' (or 'all') for pause, resume, delete, or per-torrent set_limits.")),
+                        ("paused", obj([("type", Json::String("boolean".into())), ("description", Json::String("For action='add': start paused (default true; disables auto-download/seeding).".into()))])),
+                        ("delete_files", obj([("type", Json::String("boolean".into())), ("description", Json::String("For action='delete': also delete downloaded files on disk (default false). Requires approve_delete_files=true.".into()))])),
+                        ("approve_delete_files", obj([("type", Json::String("boolean".into())), ("description", Json::String("Explicit user approval required when delete_files=true.".into()))])),
+                        ("dl_limit", int_prop("Download speed limit in bytes/sec (0 = unlimited) for action='set_limits'.")),
+                        ("up_limit", int_prop("Upload speed limit in bytes/sec (0 = unlimited) for action='set_limits'.")),
+                        ("feed_url", str_prop("RSS feed URL for action='rss_add_feed'.")),
+                        ("feed_path", str_prop("RSS feed/folder path for action='rss_add_feed' or action='rss_remove'.")),
+                    ]),
+                ),
+                ("required", Json::Array(vec![Json::String("action".into())])),
+            ]),
+        ),
     ])
 }
 
@@ -1231,6 +1261,7 @@ fn dispatch_tool(name: &str, args: &Json) -> Result<Json, String> {
             let deadline = (mode == "dump_json").then_some(timeout);
             cli_result("gallery-dl", &bin, &cmd_args, deadline)
         }
+        "download.bolttorrent" => bolttorrent_call(args, timeout),
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -3962,6 +3993,544 @@ fn append_opt_raw(qs: &mut String, key: &str, val: Option<&Json>) {
     }
 }
 
+fn bt_is_loopback(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .unwrap_or(url);
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .map(|h| format!("{h}]"))
+            .unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or("").to_string()
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "[::1]"
+    )
+}
+
+fn bt_curl(
+    url: &str,
+    method: &str,
+    cookie_jar: Option<&std::path::Path>,
+    save_cookie: bool,
+    form_fields: &[(&str, &str)],
+    multipart_file: Option<(&str, &str)>,
+    timeout_secs: u64,
+) -> Result<(u16, String), String> {
+    let mut cmd = std::process::Command::new("curl");
+    cmd.arg("-sS")
+        .arg("--max-time")
+        .arg(timeout_secs.to_string())
+        .arg("-X")
+        .arg(method)
+        .arg("-w")
+        .arg("\n%{http_code}");
+    if let Some(jar) = cookie_jar {
+        if save_cookie {
+            cmd.arg("-c").arg(jar);
+        } else if jar.is_file() {
+            cmd.arg("-b").arg(jar);
+        }
+    }
+    if let Some((field, path)) = multipart_file {
+        for (k, v) in form_fields {
+            cmd.arg("-F").arg(format!("{k}={v}"));
+        }
+        cmd.arg("-F").arg(format!("{field}=@{path}"));
+    } else {
+        for (k, v) in form_fields {
+            cmd.arg("--data-urlencode").arg(format!("{k}={v}"));
+        }
+    }
+    cmd.arg(url);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("failed to run curl for bolttorrent: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("curl exited with status {}", out.status)
+        } else {
+            err
+        });
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (body, code_str) = match text.rsplit_once('\n') {
+        Some((b, c)) => (b.to_string(), c.trim()),
+        None => (String::new(), text.trim()),
+    };
+    let status = code_str.parse::<u16>().unwrap_or(0);
+    Ok((status, body))
+}
+
+fn bt_parse_body(body: &str) -> Json {
+    json::parse(body).unwrap_or_else(|_| Json::String(body.trim().to_string()))
+}
+
+fn bolttorrent_call(args: &Json, timeout_secs: u64) -> Result<Json, String> {
+    let action = req_str(args, "action")?;
+    if let Err(payload) =
+        validate::require_allowed("action", action, validate::BOLTTORRENT_ACTIONS)
+    {
+        return Ok(payload);
+    }
+
+    // Enforce delete_files approval before touching network or config.
+    if action == "delete" {
+        let delete_files = optional_bool(args, "delete_files")?.unwrap_or(false);
+        let approve = optional_bool(args, "approve_delete_files")?.unwrap_or(false);
+        if delete_files && !approve {
+            return Ok(obj([
+                ("ok", Json::Bool(false)),
+                ("upstream", Json::String("bolttorrent".into())),
+                ("error_code", Json::String("APPROVAL_REQUIRED".into())),
+                (
+                    "message",
+                    Json::String(
+                        "delete_files=true deletes downloaded files on disk; pass approve_delete_files=true after explicit user approval"
+                            .into(),
+                    ),
+                ),
+            ]));
+        }
+    }
+
+    let base_raw = match configured_base(
+        "BOLTTORRENT_URL",
+        "bolttorrent",
+        "http://127.0.0.1:8080",
+    ) {
+        Ok(b) => b,
+        Err(payload) => return Ok(payload),
+    };
+    let base = base_raw.trim_end_matches('/');
+
+    let allow_remote = env::var("BOLTTORRENT_ALLOW_REMOTE").as_deref() == Ok("1");
+    if !allow_remote && !bt_is_loopback(base) {
+        return Ok(obj([
+            ("ok", Json::Bool(false)),
+            ("upstream", Json::String("bolttorrent".into())),
+            ("error_code", Json::String("LOCALHOST_ONLY".into())),
+            (
+                "message",
+                Json::String(
+                    "BOLTTORRENT_URL must point to localhost/127.0.0.1 unless BOLTTORRENT_ALLOW_REMOTE=1 is explicitly set"
+                        .into(),
+                ),
+            ),
+        ]));
+    }
+
+    // Optional cookie auth when BOLTTORRENT_PASS is set.
+    let mut jar_path: Option<std::path::PathBuf> = None;
+    if let Ok(pass) = env::var("BOLTTORRENT_PASS")
+        && !pass.is_empty()
+    {
+        let user = env::var("BOLTTORRENT_USER").unwrap_or_else(|_| "admin".into());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let jar = env::temp_dir().join(format!(
+            "joons-bt-cookie-{}-{nanos}.txt",
+            std::process::id()
+        ));
+        let login_res = bt_curl(
+            &format!("{base}/api/v2/auth/login"),
+            "POST",
+            Some(&jar),
+            true,
+            &[("username", user.as_str()), ("password", pass.as_str())],
+            None,
+            timeout_secs,
+        );
+        match login_res {
+            Ok((200, ref body)) if body.trim() == "Ok." => {
+                jar_path = Some(jar);
+            }
+            Ok((status, body)) => {
+                let _ = std::fs::remove_file(&jar);
+                return Ok(obj([
+                    ("ok", Json::Bool(false)),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("error_code", Json::String("AUTH_FAILED".into())),
+                    ("status", Json::from(status as i64)),
+                    ("message", Json::String(body.trim().to_string())),
+                ]));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&jar);
+                return Ok(obj([
+                    ("ok", Json::Bool(false)),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("error_code", Json::String("UPSTREAM_ERROR".into())),
+                    ("message", Json::String(e)),
+                ]));
+            }
+        }
+    }
+
+    let result = (|| -> Result<Json, String> {
+        let jar = jar_path.as_deref();
+        match action {
+            "status" => {
+                let (s1, ver) = bt_curl(
+                    &format!("{base}/api/v2/app/version"),
+                    "GET",
+                    jar,
+                    false,
+                    &[],
+                    None,
+                    timeout_secs,
+                )?;
+                if s1 != 200 {
+                    return Ok(obj([
+                        ("ok", Json::Bool(false)),
+                        ("upstream", Json::String("bolttorrent".into())),
+                        ("status", Json::from(s1 as i64)),
+                        (
+                            "error_code",
+                            Json::String(if s1 == 403 { "AUTH_REQUIRED" } else { "UPSTREAM_ERROR" }.into()),
+                        ),
+                        ("body", Json::String(ver.trim().to_string())),
+                    ]));
+                }
+                let (_, api_ver) = bt_curl(
+                    &format!("{base}/api/v2/app/webapiVersion"),
+                    "GET",
+                    jar,
+                    false,
+                    &[],
+                    None,
+                    timeout_secs,
+                )?;
+                let (_, transfer) = bt_curl(
+                    &format!("{base}/api/v2/transfer/info"),
+                    "GET",
+                    jar,
+                    false,
+                    &[],
+                    None,
+                    timeout_secs,
+                )?;
+                Ok(obj([
+                    ("ok", Json::Bool(true)),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("action", Json::String("status".into())),
+                    ("version", Json::String(ver.trim().to_string())),
+                    ("webapi_version", Json::String(api_ver.trim().to_string())),
+                    ("transfer", bt_parse_body(&transfer)),
+                ]))
+            }
+            "list" => {
+                let mut url = format!("{base}/api/v2/torrents/info");
+                let mut qs = Vec::new();
+                if let Some(f) = optional_str(args, "filter")? {
+                    qs.push(format!("filter={}", json::url_encode(f)));
+                }
+                if let Some(c) = optional_str(args, "category")? {
+                    qs.push(format!("category={}", json::url_encode(c)));
+                }
+                if !qs.is_empty() {
+                    url.push('?');
+                    url.push_str(&qs.join("&"));
+                }
+                let (st, body) = bt_curl(&url, "GET", jar, false, &[], None, timeout_secs)?;
+                Ok(obj([
+                    ("ok", Json::Bool(st == 200)),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("action", Json::String("list".into())),
+                    ("status", Json::from(st as i64)),
+                    ("data", bt_parse_body(&body)),
+                ]))
+            }
+            "add" => {
+                let urls = optional_str(args, "urls")?;
+                let torrent_path = optional_str(args, "torrent_path")?;
+                if urls.is_none() && torrent_path.is_none() {
+                    return Err("action='add' requires 'urls' or 'torrent_path'".into());
+                }
+                if let Some(tp) = torrent_path
+                    && !std::path::Path::new(tp).is_file()
+                {
+                    return Err(format!("torrent_path does not exist: {tp}"));
+                }
+                // Auto-download and seeding stay paused by default unless explicitly opted in.
+                let paused = optional_bool(args, "paused")?.unwrap_or(true);
+                let paused_str = if paused { "true" } else { "false" };
+                let mut fields: Vec<(&str, &str)> =
+                    vec![("paused", paused_str), ("stopped", paused_str)];
+                if let Some(u) = urls {
+                    fields.push(("urls", u));
+                }
+                if let Some(sp) = optional_str(args, "savepath")? {
+                    fields.push(("savepath", sp));
+                }
+                if let Some(cat) = optional_str(args, "category")? {
+                    fields.push(("category", cat));
+                }
+                let mp = torrent_path.map(|p| ("torrents", p));
+                let (st, body) = bt_curl(
+                    &format!("{base}/api/v2/torrents/add"),
+                    "POST",
+                    jar,
+                    false,
+                    &fields,
+                    mp,
+                    timeout_secs,
+                )?;
+                Ok(obj([
+                    ("ok", Json::Bool((200..300).contains(&st))),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("action", Json::String("add".into())),
+                    ("paused_default_applied", Json::Bool(paused)),
+                    ("status", Json::from(st as i64)),
+                    ("data", bt_parse_body(&body)),
+                ]))
+            }
+            "pause" | "resume" => {
+                let hashes = req_str(args, "hashes")?;
+                let ep = if action == "pause" {
+                    "torrents/stop"
+                } else {
+                    "torrents/start"
+                };
+                let (st, body) = bt_curl(
+                    &format!("{base}/api/v2/{ep}"),
+                    "POST",
+                    jar,
+                    false,
+                    &[("hashes", hashes)],
+                    None,
+                    timeout_secs,
+                )?;
+                Ok(obj([
+                    ("ok", Json::Bool(st == 200)),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("action", Json::String(action.into())),
+                    ("status", Json::from(st as i64)),
+                    ("body", Json::String(body.trim().to_string())),
+                ]))
+            }
+            "delete" => {
+                let hashes = req_str(args, "hashes")?;
+                let delete_files = optional_bool(args, "delete_files")?.unwrap_or(false);
+                let df = if delete_files { "true" } else { "false" };
+                let (st, body) = bt_curl(
+                    &format!("{base}/api/v2/torrents/delete"),
+                    "POST",
+                    jar,
+                    false,
+                    &[("hashes", hashes), ("deleteFiles", df)],
+                    None,
+                    timeout_secs,
+                )?;
+                Ok(obj([
+                    ("ok", Json::Bool(st == 200)),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("action", Json::String("delete".into())),
+                    ("delete_files", Json::Bool(delete_files)),
+                    ("status", Json::from(st as i64)),
+                    ("body", Json::String(body.trim().to_string())),
+                ]))
+            }
+            "set_limits" => {
+                let hashes = optional_str(args, "hashes")?;
+                let dl = args.get("dl_limit").and_then(|v| v.as_i64());
+                let up = args.get("up_limit").and_then(|v| v.as_i64());
+                if dl.is_none() && up.is_none() {
+                    return Err("action='set_limits' requires 'dl_limit' and/or 'up_limit'".into());
+                }
+                let mut ok = true;
+                let mut statuses = Vec::new();
+                if let Some(v) = dl {
+                    if v < 0 {
+                        return Err("dl_limit must be >= 0".into());
+                    }
+                    let vs = v.to_string();
+                    let (ep, fields): (&str, Vec<(&str, &str)>) = match hashes {
+                        Some(h) => ("torrents/setDownloadLimit", vec![("hashes", h), ("limit", &vs)]),
+                        None => ("transfer/setDownloadLimit", vec![("limit", &vs)]),
+                    };
+                    let (st, _) = bt_curl(
+                        &format!("{base}/api/v2/{ep}"),
+                        "POST",
+                        jar,
+                        false,
+                        &fields,
+                        None,
+                        timeout_secs,
+                    )?;
+                    ok = ok && st == 200;
+                    statuses.push(("dl_status", Json::from(st as i64)));
+                }
+                if let Some(v) = up {
+                    if v < 0 {
+                        return Err("up_limit must be >= 0".into());
+                    }
+                    let vs = v.to_string();
+                    let (ep, fields): (&str, Vec<(&str, &str)>) = match hashes {
+                        Some(h) => ("torrents/setUploadLimit", vec![("hashes", h), ("limit", &vs)]),
+                        None => ("transfer/setUploadLimit", vec![("limit", &vs)]),
+                    };
+                    let (st, _) = bt_curl(
+                        &format!("{base}/api/v2/{ep}"),
+                        "POST",
+                        jar,
+                        false,
+                        &fields,
+                        None,
+                        timeout_secs,
+                    )?;
+                    ok = ok && st == 200;
+                    statuses.push(("up_status", Json::from(st as i64)));
+                }
+                let mut map = serde_json::Map::new();
+                map.insert("ok".into(), Json::Bool(ok));
+                map.insert("upstream".into(), Json::String("bolttorrent".into()));
+                map.insert("action".into(), Json::String("set_limits".into()));
+                for (k, v) in statuses {
+                    map.insert(k.into(), v);
+                }
+                Ok(Json::Object(map))
+            }
+            "preferences" => {
+                let (st, body) = bt_curl(
+                    &format!("{base}/api/v2/app/preferences"),
+                    "GET",
+                    jar,
+                    false,
+                    &[],
+                    None,
+                    timeout_secs,
+                )?;
+                Ok(obj([
+                    ("ok", Json::Bool(st == 200)),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("action", Json::String("preferences".into())),
+                    ("status", Json::from(st as i64)),
+                    ("data", bt_parse_body(&body)),
+                ]))
+            }
+            "set_save_path" => {
+                let savepath = req_str(args, "savepath")?;
+                let payload = obj([("save_path", Json::String(savepath.into()))]).to_string();
+                let (st, body) = bt_curl(
+                    &format!("{base}/api/v2/app/setPreferences"),
+                    "POST",
+                    jar,
+                    false,
+                    &[("json", &payload)],
+                    None,
+                    timeout_secs,
+                )?;
+                Ok(obj([
+                    ("ok", Json::Bool(st == 200)),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("action", Json::String("set_save_path".into())),
+                    ("status", Json::from(st as i64)),
+                    ("body", Json::String(body.trim().to_string())),
+                ]))
+            }
+            "rss_list" => {
+                let (st, body) = bt_curl(
+                    &format!("{base}/api/v2/rss/items?withData=true"),
+                    "GET",
+                    jar,
+                    false,
+                    &[],
+                    None,
+                    timeout_secs,
+                )?;
+                Ok(obj([
+                    ("ok", Json::Bool(st == 200)),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("action", Json::String("rss_list".into())),
+                    ("status", Json::from(st as i64)),
+                    ("data", bt_parse_body(&body)),
+                ]))
+            }
+            "rss_add_feed" => {
+                let feed_url = req_str(args, "feed_url")?;
+                let mut fields = vec![("url", feed_url)];
+                if let Some(fp) = optional_str(args, "feed_path")? {
+                    fields.push(("path", fp));
+                }
+                let (st, body) = bt_curl(
+                    &format!("{base}/api/v2/rss/addFeed"),
+                    "POST",
+                    jar,
+                    false,
+                    &fields,
+                    None,
+                    timeout_secs,
+                )?;
+                Ok(obj([
+                    ("ok", Json::Bool(st == 200)),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("action", Json::String("rss_add_feed".into())),
+                    ("status", Json::from(st as i64)),
+                    ("body", Json::String(body.trim().to_string())),
+                ]))
+            }
+            "rss_remove" => {
+                let feed_path = req_str(args, "feed_path")?;
+                let (st, body) = bt_curl(
+                    &format!("{base}/api/v2/rss/removeItem"),
+                    "POST",
+                    jar,
+                    false,
+                    &[("path", feed_path)],
+                    None,
+                    timeout_secs,
+                )?;
+                Ok(obj([
+                    ("ok", Json::Bool(st == 200)),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("action", Json::String("rss_remove".into())),
+                    ("status", Json::from(st as i64)),
+                    ("body", Json::String(body.trim().to_string())),
+                ]))
+            }
+            "rss_rules" => {
+                let (st, body) = bt_curl(
+                    &format!("{base}/api/v2/rss/rules"),
+                    "GET",
+                    jar,
+                    false,
+                    &[],
+                    None,
+                    timeout_secs,
+                )?;
+                Ok(obj([
+                    ("ok", Json::Bool(st == 200)),
+                    ("upstream", Json::String("bolttorrent".into())),
+                    ("action", Json::String("rss_rules".into())),
+                    ("status", Json::from(st as i64)),
+                    ("data", bt_parse_body(&body)),
+                ]))
+            }
+            _ => unreachable!("validated above"),
+        }
+    })();
+
+    if let Some(jar) = jar_path {
+        let _ = std::fs::remove_file(jar);
+    }
+    result
+}
+
 fn tool_def(name: &str, description: &str, input_schema: Json) -> Json {
     // Write/control tools keep approval; read tools are declared honestly.
     let read_only = !matches!(
@@ -3975,6 +4544,7 @@ fn tool_def(name: &str, description: &str, input_schema: Json) -> Json {
             | "feed.horizon"
             | "download.aria2"
             | "download.gallery_dl"
+            | "download.bolttorrent"
     );
     obj([
         ("name", Json::String(name.into())),
@@ -6058,6 +6628,18 @@ case "$out" in *.html) printf '<html><body>ok-static</body></html>' > "$out"; ex
         let aria2 = call_tool("download.aria2", &json!({"method":"aria2.getGlobalStat"})).unwrap();
         assert_eq!(aria2["error_code"], "NOT_CONFIGURED");
         assert_eq!(aria2["configured"], false);
+
+        unsafe { env::remove_var("BOLTTORRENT_URL") };
+        let bt_unconf = call_tool("download.bolttorrent", &json!({"action":"status"})).unwrap();
+        assert_eq!(bt_unconf["error_code"], "NOT_CONFIGURED");
+        let bt_bad = call_tool("download.bolttorrent", &json!({"action":"bogus"})).unwrap();
+        assert_eq!(bt_bad["error_code"], "INVALID_ARGUMENT");
+        let bt_del = call_tool(
+            "download.bolttorrent",
+            &json!({"action":"delete","hashes":"abc","delete_files":true}),
+        )
+        .unwrap();
+        assert_eq!(bt_del["error_code"], "APPROVAL_REQUIRED");
         let watch = call_tool(
             "watch.changedetection",
             &json!({"method":"GET","path":"/api/v1/watch"}),
