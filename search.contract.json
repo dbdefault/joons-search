@@ -44,6 +44,112 @@
       }
     },
     {
+      "tool": "search.semantic_scholar",
+      "arguments": {"query": "polymer", "limit": 1},
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "probe", "tool"],
+        "properties": {
+          "ok": {"const": true},
+          "probe": {"const": true},
+          "tool": {"const": "search.semantic_scholar"}
+        }
+      }
+    },
+    {
+      "tool": "search.openalex",
+      "arguments": {"query": "polymer", "limit": 1},
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "probe", "tool"],
+        "properties": {
+          "ok": {"const": true},
+          "probe": {"const": true},
+          "tool": {"const": "search.openalex"}
+        }
+      }
+    },
+    {
+      "tool": "search.crossref",
+      "arguments": {"query": "polymer", "limit": 1},
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "probe", "tool"],
+        "properties": {
+          "ok": {"const": true},
+          "probe": {"const": true},
+          "tool": {"const": "search.crossref"}
+        }
+      }
+    },
+    {
+      "tool": "search.apify_credits",
+      "arguments": {},
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "probe", "tool"],
+        "properties": {
+          "ok": {"const": true},
+          "probe": {"const": true},
+          "tool": {"const": "search.apify_credits"}
+        }
+      }
+    },
+    {
+      "tool": "search.apify",
+      "arguments": {},
+      "metadata_only": true,
+      "schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 1,
+            "description": "Instagram posts per hashtag. Google permits one page only.",
+            "maximum": 10,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "Single public search phrase for Google, or one Instagram hashtag. No URLs, credentials or private text.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "request_id": {
+            "description": "Unique non-secret ID for this job. Reuse it for result lookup, never resubmit a timed-out job.",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "google",
+              "instagram_hashtag"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "source",
+          "query"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "tool": "search.apify_result",
+      "arguments": {"request_id": "contract-001"},
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "probe", "tool"],
+        "properties": {
+          "ok": {"const": true},
+          "probe": {"const": true},
+          "tool": {"const": "search.apify_result"}
+        }
+      }
+    },
+    {
       "tool": "search.perq",
       "arguments": {"q": "GPU", "limit": 1},
       "output_schema": {
@@ -244,6 +350,20 @@
       }
     },
     {
+      "tool": "feed.horizon",
+      "metadata_only": true,
+      "arguments": {},
+      "schema": {
+        "type": "object", "required": ["action"],
+        "properties": {
+          "action":{"type":"string","enum":["status","run","fetch","search"]},
+          "profile":{"type":"string","enum":["ai","joons","petro","china","business"],"default":"ai"},
+          "language":{"type":"string","enum":["ko","en","zh"],"default":"ko"},
+          "query":{"type":"string","description":"Required text for search; optional run ID for fetch (latest by default)."}
+        }
+      }
+    },
+    {
       "tool": "feed.rsshub",
       "arguments": {"route": "/example"},
       "output_schema": {
@@ -325,7 +445,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "CLI action: 'add' (default), 'list', or 'status'."
+            "description": "Required CLI action. Use 'add' with a URL, 'list', or 'status'."
           },
           "url": {
             "type": "string",
@@ -369,7 +489,7 @@
         "properties": {
           "method": {
             "type": "string",
-            "description": "aria2 JSON-RPC method, e.g. 'aria2.addUri', 'aria2.getGlobalStat', 'aria2.tellActive'."
+            "description": "Allowed aria2 JSON-RPC method, e.g. 'aria2.addUri', 'aria2.getGlobalStat', 'aria2.tellActive'. Unknown methods are rejected."
           },
           "params_json": {
             "type": "string",

@@ -25,8 +25,75 @@
     },
     {
       "category": "Search/Web",
-      "description": "Route SearXNG queries using measured exits and bounded fallback.",
+      "description": "Route SearXNG queries using measured exits and bounded fallback. Check engine_status and source_checks for reported engine errors and GitHub title conflicts.",
       "id": "search.web"
+    },
+    {
+      "category": "Search/Academic",
+      "description": "Search Semantic Scholar paper metadata with a host-managed key. Use only for approved purposes.",
+      "id": "search.semantic_scholar"
+    },
+    {
+      "category": "Search/Academic",
+      "description": "Search OpenAlex works with the public keyless allowance. No paid fallback.",
+      "id": "search.openalex"
+    },
+    {
+      "category": "Search/Academic",
+      "description": "Search Crossref works for bibliographic and DOI metadata using only the public pool.",
+      "id": "search.crossref"
+    },
+    {
+      "category": "Search/Apify",
+      "description": "Show Apify Free credits, outstanding holds and remaining JOONS monthly budget on Seattle. No Actor run.",
+      "id": "search.apify_credits"
+    },
+    {
+      "category": "Search/Apify",
+      "description": "Start one capped Apify public Google search or Instagram hashtag job on Seattle. Approval required.",
+      "id": "search.apify",
+      "metadata_only": true,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 1,
+            "description": "Instagram posts per hashtag. Google permits one page only.",
+            "maximum": 10,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "Single public search phrase for Google, or one Instagram hashtag. No URLs, credentials or private text.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "request_id": {
+            "description": "Unique non-secret ID for this job. Reuse it for result lookup, never resubmit a timed-out job.",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "google",
+              "instagram_hashtag"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "source",
+          "query"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "category": "Search/Apify",
+      "description": "Check one JOONS Apify job by request_id and read its results without starting another run.",
+      "id": "search.apify_result"
     },
     {
       "category": "Search/Offers",
@@ -40,7 +107,7 @@
     },
     {
       "category": "Search/Global",
-      "description": "Query Seattle or Frankfurt SearXNG, raw JSON.",
+      "description": "Query Seattle, Frankfurt or explicitly configured local Tokyo SearXNG and return raw JSON.",
       "id": "search.searxng_global"
     },
     {
@@ -100,6 +167,21 @@
       "category": "Feed",
       "description": "Fetch raw feed via self-hosted RSSHub. Requires RSSHUB_URL; unset is NOT_CONFIGURED.",
       "id": "feed.rsshub"
+    },
+    {
+      "category": "Feed",
+      "description": "Horizon news briefings and history on Seattle. Run requires approval.",
+      "id": "feed.horizon",
+      "metadata_only": true,
+      "input_schema": {
+        "type": "object", "required": ["action"],
+        "properties": {
+          "action":{"type":"string","enum":["status","run","fetch","search"]},
+          "profile":{"type":"string","enum":["ai","joons","petro","china","business"],"default":"ai"},
+          "language":{"type":"string","enum":["ko","en","zh"],"default":"ko"},
+          "query":{"type":"string","description":"Required text for search; optional run ID for fetch (latest by default)."}
+        }
+      }
     },
     {
       "category": "CN/WeChat",
@@ -163,7 +245,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "CLI action: 'add' (default), 'list', or 'status'."
+            "description": "Required CLI action. Use 'add' with a URL, 'list', or 'status'."
           },
           "url": {
             "type": "string",
@@ -190,7 +272,7 @@
         "properties": {
           "method": {
             "type": "string",
-            "description": "aria2 JSON-RPC method, e.g. 'aria2.addUri', 'aria2.getGlobalStat', 'aria2.tellActive'."
+            "description": "Allowed aria2 JSON-RPC method, e.g. 'aria2.addUri', 'aria2.getGlobalStat', 'aria2.tellActive'. Unknown methods are rejected."
           },
           "params_json": {
             "type": "string",

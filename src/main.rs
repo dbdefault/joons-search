@@ -6,13 +6,30 @@ mod json;
 mod tools;
 
 use std::io::{self, BufRead, Write};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
 
 use json::{Json, obj};
 
+fn write_response(out: &Arc<Mutex<io::BufWriter<io::Stdout>>>, resp: &Json) {
+    if let Ok(mut w) = out.lock() {
+        let _ = writeln!(w, "{resp}");
+        let _ = w.flush();
+    }
+}
+
 fn main() {
     let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = io::BufWriter::new(stdout.lock());
+    let out = Arc::new(Mutex::new(io::BufWriter::new(io::stdout())));
+    let (tx, rx) = mpsc::channel::<Json>();
+    let worker_out = Arc::clone(&out);
+    let worker = thread::spawn(move || {
+        for req in rx {
+            if let Some(resp) = handle_request(&req) {
+                write_response(&worker_out, &resp);
+            }
+        }
+    });
 
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
@@ -22,19 +39,25 @@ fn main() {
         if trimmed.is_empty() {
             continue;
         }
-        let response = match json::parse(trimmed) {
-            Ok(req) => handle_request(&req),
-            Err(err) => Some(jsonrpc_error(
-                Json::Null,
-                -32700,
-                &format!("parse error: {err}"),
-            )),
-        };
-        if let Some(resp) = response {
-            let _ = writeln!(out, "{resp}");
-            let _ = out.flush();
+        match json::parse(trimmed) {
+            Ok(req) => {
+                let method = req.get("method").and_then(Json::as_str).unwrap_or("");
+                if method == "tools/call" && req.get("id").is_some() {
+                    if tx.send(req).is_err() {
+                        break;
+                    }
+                } else if let Some(resp) = handle_request(&req) {
+                    write_response(&out, &resp);
+                }
+            }
+            Err(err) => {
+                let resp = jsonrpc_error(Json::Null, -32700, &format!("parse error: {err}"));
+                write_response(&out, &resp);
+            }
         }
     }
+    drop(tx);
+    let _ = worker.join();
 }
 
 fn handle_request(req: &Json) -> Option<Json> {
@@ -72,7 +95,7 @@ fn handle_request(req: &Json) -> Option<Json> {
             let empty = obj([]);
             let args = p.get("arguments").unwrap_or(&empty);
             match tools::call_tool(name, args) {
-                Ok(payload) => jsonrpc_ok(resp_id, tool_result(payload)),
+                Ok(payload) => jsonrpc_ok(resp_id, tool_result(name, payload)),
                 Err(err) => jsonrpc_error(resp_id, -32602, &err),
             }
         }
@@ -81,16 +104,39 @@ fn handle_request(req: &Json) -> Option<Json> {
     Some(msg)
 }
 
-fn tool_result(payload: Json) -> Json {
+fn tool_result(name: &str, mut payload: Json) -> Json {
+    let extract = name == "fetch.extract";
+    if extract && let Some(text) = payload["raw_body"].as_str() {
+        let scope = match payload["extraction"]["format"].as_str() {
+            Some("photo") => "photo_caption",
+            Some("article") => "article_text",
+            _ => "extracted_text",
+        };
+        let mut coverage = serde_json::json!({
+            "scope":scope,
+            "text_codepoints":text.chars().count(),
+            "text_utf16_units":text.encode_utf16().count(),
+            "text_utf8_bytes":text.len(),
+            "image_text_verified":false
+        });
+        if matches!(scope, "photo_caption" | "article_text")
+            && let Some(units) = payload["extraction"]["article_chars"].as_u64()
+        {
+            coverage["html_utf16_units"] = units.into();
+        }
+        payload["coverage"] = coverage;
+    }
     let content = Json::Array(vec![obj([
         ("type", Json::String("text".into())),
         ("text", Json::String(payload.to_string())),
     ])]);
-    if payload.get("probe") == Some(&Json::Bool(true)) {
-        obj([("content", content), ("structuredContent", payload)])
-    } else {
-        obj([("content", content)])
-    }
+    let failed = payload["ok"] == false;
+    let _ = (extract, name);
+    obj([
+        ("content", content),
+        ("structuredContent", payload),
+        ("isError", Json::Bool(failed)),
+    ])
 }
 
 fn jsonrpc_ok(id: Json, result: Json) -> Json {
@@ -120,23 +166,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_photo_contract() {
+        let result = tool_result(
+            "fetch.extract",
+            serde_json::json!({
+              "ok":true,"engine":"direct:wechat","raw_body":"한📷","partial":false,
+              "returned_chars":3,"extraction":{"format":"photo","article_chars":1146,"root_found":false}
+            }),
+        );
+        let v = &result["structuredContent"];
+        assert_eq!(v["raw_body"], "한📷");
+        assert_eq!(v["coverage"]["text_codepoints"], 2);
+        assert_eq!(v["coverage"]["text_utf16_units"], 3);
+        assert_eq!(v["coverage"]["text_utf8_bytes"], 7);
+        assert_eq!(v["coverage"]["html_utf16_units"], 1146);
+        assert_eq!(v["coverage"]["scope"], "photo_caption");
+        assert_eq!(v["coverage"]["image_text_verified"], false);
+        assert_eq!(result["isError"], false);
+        assert_eq!(
+            json::parse(result["content"][0]["text"].as_str().unwrap()).unwrap(),
+            *v
+        );
+    }
+
+    #[test]
+    fn partial_article_keeps_status_and_full_string() {
+        let text = "文".repeat(30000);
+        let result = tool_result(
+            "fetch.extract",
+            serde_json::json!({"ok":true,"raw_body":text,
+        "partial":true,"extraction":{"format":"article","article_chars":34000}}),
+        );
+        let v = &result["structuredContent"];
+        assert_eq!(v["raw_body"], text);
+        assert_eq!(v["partial"], true);
+        assert_eq!(v["coverage"]["scope"], "article_text");
+        assert_eq!(
+            json::parse(result["content"][0]["text"].as_str().unwrap()).unwrap(),
+            *v
+        );
+    }
+
+    #[test]
+    fn extraction_failure_preserves_evidence() {
+        let payload = serde_json::json!({"ok":false,"error_code":"TOO_LARGE","attempts":[{"stage":"download"}]});
+        let result = tool_result("fetch.extract", payload.clone());
+        assert_eq!(result["structuredContent"], payload);
+        assert_eq!(result["isError"], true);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert_eq!(json::parse(text).unwrap(), payload);
+    }
+
+    #[test]
     fn probe_result_includes_matching_structured_content() {
         let payload = obj([
             ("ok", Json::Bool(true)),
             ("probe", Json::Bool(true)),
             ("tool", Json::String("search.perq".into())),
         ]);
-        let result = tool_result(payload.clone());
+        let result = tool_result("search.web", payload.clone());
         assert_eq!(result.get("structuredContent"), Some(&payload));
         let Some(Json::Array(content)) = result.get("content") else {
             panic!("content must be an array");
         };
         let text = content[0].get("text").and_then(Json::as_str).unwrap();
         assert_eq!(json::parse(text).unwrap(), payload);
-        assert!(
-            tool_result(obj([("ok", Json::Bool(true))]))
-                .get("structuredContent")
-                .is_none()
+        assert_eq!(
+            tool_result("search.web", obj([("ok", Json::Bool(true))])).get("structuredContent"),
+            Some(&obj([("ok", Json::Bool(true))]))
         );
     }
 
@@ -190,12 +287,12 @@ mod tests {
     }
 
     #[test]
-    fn lists_all_20_tools_with_explicit_names() {
+    fn lists_all_26_tools_with_explicit_names() {
         let list = tools::list_tools();
         let Json::Array(items) = list else {
             panic!("tools list must be an array");
         };
-        assert_eq!(items.len(), 20);
+        assert_eq!(items.len(), 27);
         let names: Vec<&str> = items
             .iter()
             .filter_map(|t| t.get("name").and_then(Json::as_str))
@@ -205,6 +302,12 @@ mod tests {
             "fetch.extract",
             "search.web",
             "search.perq",
+            "search.semantic_scholar",
+            "search.openalex",
+            "search.crossref",
+            "search.apify_credits",
+            "search.apify",
+            "search.apify_result",
             "search.searxng_cn",
             "search.searxng_global",
             "search.openserp",
@@ -215,6 +318,7 @@ mod tests {
             "fetch.crawl4ai",
             "fetch.scrapling",
             "feed.rsshub",
+            "feed.horizon",
             "cn.wechat",
             "watch.changedetection",
             "archive.archivebox",
@@ -230,10 +334,12 @@ mod tests {
     fn rejects_invalid_global_region_without_fallback() {
         let args = obj([
             ("query", Json::String("rust".into())),
-            ("region", Json::String("tokyo".into())),
+            ("region", Json::String("unknown-region".into())),
         ]);
-        let err = tools::call_tool("search.searxng_global", &args).unwrap_err();
-        assert!(err.contains("no auto-fallback"));
+        let err = tools::call_tool("search.searxng_global", &args).unwrap();
+        assert_eq!(err["ok"], false);
+        assert_eq!(err["error_code"], "INVALID_ARGUMENT");
+        assert_eq!(err["argument"], "region");
     }
 
     #[test]

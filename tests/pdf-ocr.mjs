@@ -1,0 +1,23 @@
+// Pass a one-page, image-only PDF containing "JOONS SCAN 3725".
+import fs from "node:fs";
+import assert from "node:assert/strict";
+const code=fs.readFileSync(new URL("../src/pdf.mjs",import.meta.url),"utf8");
+const worker=code.slice(code.indexOf("import {createInterface"),code.indexOf("for await(const line"));
+const setup="const externalForwardBlock=()=>false;const fetchBytes=async()=>({ok:true,status:200,bytes:globalThis.input});";
+const {convert}=await import("data:text/javascript;base64,"+Buffer.from(setup+worker+"\nexport {convert};").toString("base64"));
+globalThis.input=fs.readFileSync(process.argv[2]);
+const args={url:"https://example.org/test.pdf",timeoutMs:11000};
+const r=await convert(args);
+assert.equal(r.ocr_used,true,r.error_code);
+assert.match(r.raw_body,/JOONS SCAN 3725/);
+assert.equal(r.ocr_pages,1);
+assert.equal(r.partial,false);
+const saved=process.env.PATH;
+process.env.PATH=process.argv[3];
+const missing=await convert(args);
+process.env.PATH=saved;
+assert.equal(missing.ok,false);
+assert.equal(missing.needs_ocr,true);
+globalThis.input=Buffer.from("invalid");
+assert.equal((await convert(args)).error_code,"UNSUPPORTED_MEDIA_TYPE");
+console.log("OCR, missing engine, invalid PDF passed");
