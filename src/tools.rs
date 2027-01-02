@@ -751,7 +751,7 @@ fn dispatch_tool(name: &str, args: &Json) -> Result<Json, String> {
             {
                 return Ok(payload);
             }
-            let text = req_str(args, "text")?;
+            let text = optional_str(args, "text")?.ok_or("missing required argument 'text'")?;
             if args
                 .get("limit")
                 .is_some_and(|v| !matches!(v.as_u64(), Some(1..=100)))
@@ -1055,6 +1055,9 @@ fn dispatch_tool(name: &str, args: &Json) -> Result<Json, String> {
                     out["message"] = json!("Requested Horizon briefing run ID was not found.");
                 }
             }
+            if out["ok"] == false && out.get("error_code").is_none() {
+                out["error_code"] = json!("PROGRAM_FAILED");
+            }
             Ok(out)
         }
         "feed.rsshub" => {
@@ -1259,7 +1262,11 @@ fn dispatch_tool(name: &str, args: &Json) -> Result<Json, String> {
                 }
             };
             let deadline = (mode == "dump_json").then_some(timeout);
-            cli_result("gallery-dl", &bin, &cmd_args, deadline)
+            let mut out = cli_result("gallery-dl", &bin, &cmd_args, deadline)?;
+            if mode == "dump_json" {
+                check_gallery_dl_dump(&mut out);
+            }
+            Ok(out)
         }
         "download.bolttorrent" => bolttorrent_call(args, timeout),
         other => Err(format!("unknown tool: {other}")),
@@ -1571,9 +1578,6 @@ fn routed_with_budget(
     };
     let china = if search {
         let q = req_str(args, "query")?;
-        if q.trim().is_empty() {
-            return Err("empty query".into());
-        }
         q.split_whitespace().any(|part| {
             let site = part.strip_prefix("site:").map(|h| format!("https://{h}"));
             url::Url::parse(site.as_deref().unwrap_or(part))
@@ -2271,7 +2275,9 @@ for await (const line of createInterface({input:process.stdin})) {
 
 fn perq_args(args: &Json, timeout: u64) -> Result<Vec<String>, String> {
     let fields = args.as_object().ok_or("arguments must be an object")?;
-    let q = req_str(args, "q")?;
+    let q = optional_str(args, "q")?
+        .filter(|q| !q.is_empty())
+        .ok_or("missing required non-empty string argument 'q'")?;
     if q.contains('\0') {
         return Err("q cannot contain a NUL character".into());
     }
@@ -2318,9 +2324,26 @@ fn perq_response(exit_code: Option<i32>, stdout: &str, stderr: &str, elapsed_ms:
         .parse::<u16>()
         .ok()
         .filter(|s| (100..=599).contains(s));
+    let parsed_body = if exit_code == Some(0)
+        && status.is_some_and(|s| (200..300).contains(&s))
+        && !body.trim().is_empty()
+    {
+        json::parse(original_body).ok()
+    } else {
+        None
+    };
+    let has_error_field = parsed_body
+        .as_ref()
+        .is_some_and(|p| p.get("errors").is_some() || p.get("error").is_some());
+    let has_results_array = parsed_body
+        .as_ref()
+        .and_then(|p| p.get("results"))
+        .is_some_and(Json::is_array);
     let ok = exit_code == Some(0)
         && status.is_some_and(|s| (200..300).contains(&s))
-        && !body.trim().is_empty();
+        && !body.trim().is_empty()
+        && has_results_array
+        && !has_error_field;
     let mut result = serde_json::json!({
         "upstream": "perq",
         "endpoint": "https://perq.sh/api/search",
@@ -2341,8 +2364,12 @@ fn perq_response(exit_code: Option<i32>, stdout: &str, stderr: &str, elapsed_ms:
             "UPSTREAM_REDIRECT_UNSUPPORTED"
         } else if !status.is_some_and(|s| (200..300).contains(&s)) {
             "UPSTREAM_HTTP_ERROR"
-        } else {
+        } else if body.trim().is_empty() {
             "EMPTY_RESPONSE"
+        } else if has_error_field {
+            "UPSTREAM_ERROR"
+        } else {
+            "INVALID_RESPONSE"
         };
         set_field(&mut result, "error_code", Json::String(code.into()));
         if let Ok(parsed) = json::parse(original_body)
@@ -3236,9 +3263,6 @@ fn call_searxng(base: &str, label: &str, args: &Json, timeout: u64) -> Result<Js
 }
 fn searx_once(base: &str, label: &str, args: &Json, timeout: u64) -> Result<Json, String> {
     let query = req_str(args, "query")?;
-    if query.trim().is_empty() {
-        return Err("empty query".into());
-    }
     if let Some(value) = args.get("pageno")
         && !matches!(value.as_u64(), Some(1..=MAX_PAGENO))
     {
@@ -3855,6 +3879,67 @@ fn cli_result(
     }
 }
 
+fn check_gallery_dl_dump(out: &mut Json) {
+    if out["ok"] != true {
+        return;
+    }
+    let raw = out["stdout"].as_str().unwrap_or_default();
+    let Ok(Json::Array(rows)) = json::parse(raw) else {
+        out["ok"] = json!(false);
+        out["error_code"] = json!("INVALID_RESPONSE");
+        out["message"] = json!("gallery-dl dump_json returned a non-JSON or non-array response.");
+        return;
+    };
+    let mut valid_count = 0usize;
+    let mut error_count = 0usize;
+    let mut first_message: Option<String> = None;
+    for row in &rows {
+        let Some(arr) = row.as_array() else {
+            valid_count += 1;
+            continue;
+        };
+        let is_num_error = arr.first().and_then(Json::as_i64) == Some(-1);
+        let is_http_error = arr.first().and_then(Json::as_str) == Some("HttpError");
+        if is_num_error || is_http_error {
+            error_count += 1;
+            if first_message.is_none() {
+                first_message = if is_num_error {
+                    arr.get(1)
+                        .and_then(|v| {
+                            v.get("message")
+                                .or_else(|| v.get("error"))
+                                .and_then(Json::as_str)
+                        })
+                        .map(String::from)
+                } else {
+                    arr.get(1).and_then(|v| {
+                        v.as_str()
+                            .map(String::from)
+                            .or_else(|| {
+                                v.get("message")
+                                    .or_else(|| v.get("error"))
+                                    .and_then(Json::as_str)
+                                    .map(String::from)
+                            })
+                    })
+                };
+            }
+        } else {
+            valid_count += 1;
+        }
+    }
+    if error_count > 0 {
+        out["ok"] = json!(false);
+        out["error_code"] = json!("UPSTREAM_EXTRACTOR_ERROR");
+        if valid_count > 0 {
+            out["partial"] = json!(true);
+        }
+        if let Some(msg) = first_message {
+            out["message"] = json!(msg);
+        }
+    }
+}
+
 fn check_rpc_reply(out: &mut Json) {
     if out["ok"] != true {
         return;
@@ -3877,7 +3962,7 @@ fn check_rpc_reply(out: &mut Json) {
 fn req_str<'a>(args: &'a Json, key: &str) -> Result<&'a str, String> {
     args.get(key)
         .and_then(Json::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| format!("missing required non-empty string argument '{key}'"))
 }
 
@@ -4106,6 +4191,40 @@ fn bolttorrent_call(args: &Json, timeout_secs: u64) -> Result<Json, String> {
         }
     }
 
+    let mut dl = None;
+    let mut up = None;
+    match action {
+        "add" => {
+            if args.get("urls").is_none() && args.get("torrent_path").is_none() {
+                return Err("action='add' requires 'urls' or 'torrent_path'".into());
+            }
+            for key in ["urls", "torrent_path", "savepath"] {
+                if args.get(key).is_some() {
+                    req_str(args, key)?;
+                }
+            }
+        }
+        "set_limits" => {
+            if args.get("hashes").is_some() {
+                req_str(args, "hashes")?;
+            }
+            let limit = |key: &str| {
+                args.get(key)
+                    .map(|v| {
+                        v.as_i64()
+                            .filter(|&n| n >= 0)
+                            .ok_or_else(|| format!("{key} must be an integer >= 0"))
+                    })
+                    .transpose()
+            };
+            dl = limit("dl_limit")?;
+            up = limit("up_limit")?;
+            if dl.is_none() && up.is_none() {
+                return Err("action='set_limits' requires 'dl_limit' and/or 'up_limit'".into());
+            }
+        }
+        _ => {}
+    }
     let base_raw = match configured_base(
         "BOLTTORRENT_URL",
         "bolttorrent",
@@ -4258,9 +4377,6 @@ fn bolttorrent_call(args: &Json, timeout_secs: u64) -> Result<Json, String> {
             "add" => {
                 let urls = optional_str(args, "urls")?;
                 let torrent_path = optional_str(args, "torrent_path")?;
-                if urls.is_none() && torrent_path.is_none() {
-                    return Err("action='add' requires 'urls' or 'torrent_path'".into());
-                }
                 if let Some(tp) = torrent_path
                     && !std::path::Path::new(tp).is_file()
                 {
@@ -4347,17 +4463,9 @@ fn bolttorrent_call(args: &Json, timeout_secs: u64) -> Result<Json, String> {
             }
             "set_limits" => {
                 let hashes = optional_str(args, "hashes")?;
-                let dl = args.get("dl_limit").and_then(|v| v.as_i64());
-                let up = args.get("up_limit").and_then(|v| v.as_i64());
-                if dl.is_none() && up.is_none() {
-                    return Err("action='set_limits' requires 'dl_limit' and/or 'up_limit'".into());
-                }
                 let mut ok = true;
                 let mut statuses = Vec::new();
                 if let Some(v) = dl {
-                    if v < 0 {
-                        return Err("dl_limit must be >= 0".into());
-                    }
                     let vs = v.to_string();
                     let (ep, fields): (&str, Vec<(&str, &str)>) = match hashes {
                         Some(h) => ("torrents/setDownloadLimit", vec![("hashes", h), ("limit", &vs)]),
@@ -4376,9 +4484,6 @@ fn bolttorrent_call(args: &Json, timeout_secs: u64) -> Result<Json, String> {
                     statuses.push(("dl_status", Json::from(st as i64)));
                 }
                 if let Some(v) = up {
-                    if v < 0 {
-                        return Err("up_limit must be >= 0".into());
-                    }
                     let vs = v.to_string();
                     let (ep, fields): (&str, Vec<(&str, &str)>) = match hashes {
                         Some(h) => ("torrents/setUploadLimit", vec![("hashes", h), ("limit", &vs)]),
@@ -4664,6 +4769,7 @@ mod tests {
 
     #[test]
     fn explicit_filters_do_not_disappear_before_dispatch() {
+        assert!(req_str(&json!({"query":" \t "}), "query").is_err());
         for key in ["language", "categories", "engines", "time_range"] {
             let args = json!({"query":"fixture", (key):false});
             assert!(
@@ -5436,15 +5542,28 @@ mod tests {
             success.get("raw_body").and_then(Json::as_str),
             Some("{\"results\":[]}")
         );
+        let non_empty = perq_response(Some(0), "{\"results\":[{\"title\":\"a\"}]}\n200", "", 1);
+        assert_eq!(non_empty.get("ok"), Some(&Json::Bool(true)));
         for (exit, output, code) in [
             (Some(0), "unavailable\n503", "UPSTREAM_HTTP_ERROR"),
             (Some(0), "\n200", "EMPTY_RESPONSE"),
+            (Some(0), "<html>error</html>\n200", "INVALID_RESPONSE"),
+            (Some(0), "null\n200", "INVALID_RESPONSE"),
+            (Some(0), "{}\n200", "INVALID_RESPONSE"),
+            (Some(0), "{\"results\":\"bad\"}\n200", "INVALID_RESPONSE"),
+            (Some(0), "{\"results\":null}\n200", "INVALID_RESPONSE"),
+            (Some(0), "{\"error\":\"rate_limit\"}\n200", "UPSTREAM_ERROR"),
+            (Some(0), "{\"error\":\"bad\",\"results\":[]}\n200", "UPSTREAM_ERROR"),
             (Some(0), "body\nbad", "INVALID_HTTP_STATUS"),
             (Some(28), "\n000", "CURL_FAILED"),
         ] {
             let result = perq_response(exit, output, "failure", 1);
-            assert_eq!(result.get("ok"), Some(&Json::Bool(false)));
-            assert_eq!(result.get("error_code").and_then(Json::as_str), Some(code));
+            assert_eq!(result.get("ok"), Some(&Json::Bool(false)), "{output}");
+            assert_eq!(
+                result.get("error_code").and_then(Json::as_str),
+                Some(code),
+                "{output}"
+            );
         }
         let missing =
             call_perq(&obj([("q", s("gpu"))]), 1, "joons-search-nonexistent-curl").unwrap();
@@ -6060,6 +6179,32 @@ mod tests {
                 env::remove_var("JINA_READER_URL")
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn horizon_nonzero_status_fills_program_failed() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = env::temp_dir().join(format!("joons-horizon-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mock = dir.join("horizon.cmd");
+        std::fs::write(&mock, "@echo off\r\necho out-msg\r\necho err-msg 1>&2\r\nexit /b 7\r\n").unwrap();
+        let old = env::var_os("HORIZON_BIN");
+        unsafe { env::set_var("HORIZON_BIN", &mock) };
+        let out = call_tool("feed.horizon", &json!({"action": "status"})).unwrap();
+        unsafe {
+            match old {
+                Some(value) => env::set_var("HORIZON_BIN", value),
+                None => env::remove_var("HORIZON_BIN"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["error_code"], "PROGRAM_FAILED");
+        assert_eq!(out["exit_code"], 7);
+        assert!(out["stdout"].as_str().unwrap_or("").contains("out-msg"));
+        assert!(out["stderr"].as_str().unwrap_or("").contains("err-msg"));
     }
 
     #[test]
@@ -7239,4 +7384,69 @@ fn local_browser_boundary() {
         browser_search(&json!({}), "test", 1)["error_code"],
         "LOCAL_BROWSER_CONFIG"
     );
+}
+
+#[test]
+fn gallery_dl_dump_json_detects_extractor_error_row() {
+    let mut ok_row = json!({"ok": true, "exit_code": 0, "stdout": "[[2, {\"title\": \"sample\"}]]", "stderr": ""});
+    check_gallery_dl_dump(&mut ok_row);
+    assert_eq!(ok_row["ok"], true);
+    assert!(ok_row.get("error_code").is_none());
+
+    let mut empty = json!({"ok": true, "exit_code": 0, "stdout": "[]", "stderr": ""});
+    check_gallery_dl_dump(&mut empty);
+    assert_eq!(empty["ok"], true);
+
+    let mut err_row = json!({
+        "ok": true,
+        "exit_code": 0,
+        "stdout": "[[-1, {\"error\": \"HttpError\", \"message\": \"404 Not Found\"}]]",
+        "stderr": "warn"
+    });
+    check_gallery_dl_dump(&mut err_row);
+    assert_eq!(err_row["ok"], false);
+    assert_eq!(err_row["error_code"], "UPSTREAM_EXTRACTOR_ERROR");
+    assert_eq!(err_row["message"], "404 Not Found");
+    assert!(err_row.get("partial").is_none());
+    assert!(err_row["stdout"].as_str().unwrap().contains("HttpError"));
+    assert_eq!(err_row["stderr"], "warn");
+
+    let mut http_err = json!({
+        "ok": true,
+        "exit_code": 0,
+        "stdout": "[[\"HttpError\", \"429 Too Many Requests\"]]",
+        "stderr": ""
+    });
+    check_gallery_dl_dump(&mut http_err);
+    assert_eq!(http_err["ok"], false);
+    assert_eq!(http_err["error_code"], "UPSTREAM_EXTRACTOR_ERROR");
+    assert_eq!(http_err["message"], "429 Too Many Requests");
+    assert!(http_err.get("partial").is_none());
+
+    let mut mixed = json!({
+        "ok": true,
+        "exit_code": 0,
+        "stdout": "[[2, {\"title\": \"ok\"}], [\"HttpError\", \"429\"]]",
+        "stderr": "partial-warn"
+    });
+    check_gallery_dl_dump(&mut mixed);
+    assert_eq!(mixed["ok"], false);
+    assert_eq!(mixed["partial"], true);
+    assert_eq!(mixed["error_code"], "UPSTREAM_EXTRACTOR_ERROR");
+    assert_eq!(mixed["stderr"], "partial-warn");
+
+    for bad in ["<html>error</html>", "{\"error\":\"bad\"}"] {
+        let mut invalid = json!({"ok": true, "exit_code": 0, "stdout": bad, "stderr": "s"});
+        check_gallery_dl_dump(&mut invalid);
+        assert_eq!(invalid["ok"], false, "{bad}");
+        assert_eq!(invalid["error_code"], "INVALID_RESPONSE", "{bad}");
+        assert_eq!(invalid["stdout"], bad);
+        assert_eq!(invalid["stderr"], "s");
+    }
+
+    let mut nonzero = json!({"ok": false, "exit_code": 2, "stdout": "not-json", "stderr": "boom"});
+    check_gallery_dl_dump(&mut nonzero);
+    assert_eq!(nonzero["ok"], false);
+    assert_eq!(nonzero["exit_code"], 2);
+    assert!(nonzero.get("error_code").is_none());
 }
